@@ -40,6 +40,7 @@ class TestProjectStructure(unittest.TestCase):
             "docs/model_comparison.md",
             "docs/explainability.md",
             "docs/mlflow_tracking.md",
+            "docs/api.md",
         ]
         for relative_file in relative_files:
             with self.subTest(relative_file=relative_file):
@@ -57,6 +58,9 @@ class TestProjectStructure(unittest.TestCase):
         self.assertEqual(config.MLFLOW_EXPERIMENT_NAME, "telco-churn-model-selection")
         self.assertEqual(config.MLFLOW_REGISTERED_MODEL_NAME, "telco-churn-classifier")
         self.assertEqual(config.MLFLOW_BEST_MODEL_ALIAS, "champion")
+        self.assertEqual(config.DEFAULT_MODEL_PATH, PROJECT_ROOT / "models" / "churn_model.joblib")
+        self.assertEqual(config.MODEL_PATH_ENV_VAR, "CHURN_MODEL_PATH")
+        self.assertEqual(config.DEFAULT_DECISION_THRESHOLD, 0.5)
 
 
 if __name__ == "__main__":

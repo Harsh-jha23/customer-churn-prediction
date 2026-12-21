@@ -2,7 +2,7 @@
 
 A clean, reproducible machine learning project for predicting customer churn using the **IBM Telco Customer Churn** dataset. The layout separates data, exploration, reference documentation, reusable source code, trained model artifacts, and tests so the project can grow without becoming messy.
 
-> **Status:** Phase 5 (model training and tuning), SHAP explainability, and MLflow experiment tracking/model registration are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md), and MLflow runs plus the registered best pipeline are documented in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md). Threshold selection, probability calibration, error analysis, and prediction helpers remain for later phases.
+> **Status:** Phases 1–5 (data, EDA, feature pipeline, model training and tuning), SHAP explainability, MLflow experiment tracking/model registration, and the FastAPI prediction backend are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md), MLflow runs plus the registered best pipeline are documented in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md), and the FastAPI service for single/batch scoring and health checks is documented in [`docs/api.md`](docs/api.md). Threshold selection, probability calibration, error analysis, and the model card remain for later work.
 
 ## Repository
 
@@ -18,8 +18,9 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Phase 5 — Model training and tuning:** Logistic Regression, Decision Tree, Random Forest, and XGBoost with leakage-safe pipelines, 5-fold cross-validation hyperparameter tuning, precision/recall/F1/PR-AUC/ROC-AUC comparison, report, chart, and tests.
 - [x] **SHAP explainability:** TreeExplainer global feature importance, beeswarm summary, and individual customer waterfall explanations for the selected XGBoost model, with report, figures, and tests.
 - [x] **MLflow tracking and model registry:** per-model experiment runs with parameters, metrics, tags, charts, and pipeline artifacts; versioned registration of the CV-selected best model with a `champion` alias.
+- [x] **Prediction API:** reusable `load_model`/`predict_churn` inference helpers plus a FastAPI service with single and batch prediction, health checks, strict input validation, and structured error handling.
 - [ ] **Phase 6 — Evaluation:** threshold selection, probability calibration, error analysis, and business-aligned retention economics.
-- [ ] **Phase 7 — Prediction and handoff:** inference helpers, model card, and reproducible run instructions.
+- [ ] **Phase 7 — Prediction and handoff:** model card, calibrated/production inference guidance, and reproducible run instructions.
 
 ## Dataset
 
@@ -234,6 +235,30 @@ The local backend uses `mlflow.db` and `mlartifacts/`; both are git-ignored. Ove
 
 Full details, logged fields, registry metadata, and example client calls are in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md).
 
+## Prediction API
+
+The FastAPI backend lives in [`src/churn_prediction/api.py`](src/churn_prediction/api.py) and uses the inference helpers in [`src/churn_prediction/predict.py`](src/churn_prediction/predict.py). Full request/response examples, validation rules, and error handling are documented in [`docs/api.md`](docs/api.md).
+
+After training has created `models/churn_model.joblib` (or after setting `CHURN_MODEL_PATH` to another artifact), start the service from the project root:
+
+```powershell
+# Windows (PowerShell)
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m uvicorn churn_prediction.api:app --host 127.0.0.1 --port 8000
+```
+
+```bash
+# macOS / Linux
+PYTHONPATH=src .venv/bin/python -m uvicorn churn_prediction.api:app --host 127.0.0.1 --port 8000
+```
+
+- `GET /health` reports `200` when the model is loaded and `503` with `status: "unhealthy"` when loading failed, while keeping the service running for diagnostics.
+- `POST /predict` scores one customer and echoes an optional `customerID`.
+- `POST /predict/batch` scores 1–1,000 customers in request order with the same per-record validation.
+- Validation errors return structured `422` payloads with field-level issues; missing models return `503`; prediction failures and unexpected errors return structured `500` payloads without leaking stack traces.
+
+Open interactive docs at `http://127.0.0.1:8000/docs`. Probabilities come from the uncalibrated XGBoost pipeline and use a fixed `0.5` threshold until calibration and threshold selection are completed.
+
 ## Project structure
 
 ```text
@@ -249,6 +274,7 @@ customer-churn-prediction/
 │   ├── model_comparison.md               # Tuned CV/test metrics, XGBoost results, chart, and interpretation
 │   ├── explainability.md                 # SHAP methodology, global importance, individual waterfalls, and limits
 │   ├── mlflow_tracking.md                # MLflow experiments, logged fields, registry versions/alias, and UI usage
+│   ├── api.md                            # FastAPI endpoints, schemas, validation rules, and error responses
 │   └── figures/                          # Saved EDA, model comparison, and SHAP charts (PNG)
 ├── notebooks/
 │   └── 01_exploratory_analysis.ipynb     # Full EDA: quality checks, patterns, and visualizations
@@ -263,7 +289,8 @@ customer-churn-prediction/
 │       ├── evaluate.py                   # Precision, recall, F1, PR-AUC, ROC-AUC metrics and comparison chart
 │       ├── explain.py                    # SHAP global importance and individual customer explanations
 │       ├── tracking.py                   # MLflow runs, metrics/params/artifacts, registry versions and alias
-│       ├── predict.py                    # Scoring new customer records
+│       ├── predict.py                    # Model loading, batch scoring, and inference validation
+│       ├── api.py                        # FastAPI single/batch prediction and health endpoints
 ├── models/                               # Trained model artifacts (not committed)
 ├── tests/
 │   ├── __init__.py
@@ -274,6 +301,9 @@ customer-churn-prediction/
 │   ├── test_train.py                     # Training, model selection, and persistence tests
 │   ├── test_explain.py                   # SHAP grouping, additivity, plots, and artifact tests
 │   ├── test_tracking.py                  # MLflow tracking, registry, alias, and reload tests
+│   ├── test_predict.py                   # Inference helper and input/output validation tests
+│   ├── test_api.py                       # FastAPI endpoint, validation, health, and error tests
+│   ├── helpers.py                        # Shared synthetic customer fixtures for inference tests
 │   └── test_project_structure.py         # Project layout smoke tests
 ├── .gitignore
 ├── pyproject.toml                        # pytest and Ruff configuration
@@ -286,11 +316,11 @@ customer-churn-prediction/
 | Folder | Purpose |
 | --- | --- |
 | `data/` | All dataset files. `raw/` holds the original, never-edited IBM CSV; `interim/` holds in-progress cleaned data; `processed/` holds final model-ready tables and splits. Data files are ignored by Git. |
-| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, the MLflow tracking/registry report, and saved charts in `docs/figures/`. |
+| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, the MLflow tracking/registry report, the FastAPI reference, and saved charts in `docs/figures/`. |
 | `notebooks/` | Data loading, exploratory analysis, plots, and quick experiments. `01_exploratory_analysis.ipynb` walks through quality checks, patterns, and regenerates the EDA figures. Move stable, reusable logic into `src/` instead of importing notebook code. |
-| `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, explainability, tracking, and prediction. |
+| `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, explainability, tracking, inference, and the FastAPI backend. |
 | `models/` | Saved trained preprocessing + model pipelines (for example `churn_model.joblib`) and metadata. Artifacts are ignored by Git. |
-| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, SHAP explanations, MLflow tracking/registry, and the project layout. |
+| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, SHAP explanations, MLflow tracking/registry, inference/API behavior, and the project layout. |
 
 ## Getting started
 
@@ -374,7 +404,7 @@ python -m unittest discover -s tests -v
 3. **Tune and compare models** with `src/churn_prediction/train.py` using cross-validation and metrics that reflect the business goal (for example recall, PR-AUC, and ROC-AUC on likely churners, not accuracy alone). Review the tuned comparison in [`docs/model_comparison.md`](docs/model_comparison.md).
 4. **Track and register runs** with MLflow via `train.py`; inspect the experiment and `champion` model version in the local `mlflow.db` store (see [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md)). Never commit the local store or artifacts.
 5. **Save artifacts** such as the fitted preprocessing + model pipeline in `models/`.
-6. **Evaluate and explain** the final model with `evaluate.py`, `explain.py`, and later `predict.py`.
+6. **Evaluate and explain** the final model with `evaluate.py` and `explain.py`, and serve predictions with `predict.py` / `api.py` (see [`docs/api.md`](docs/api.md)).
 7. **Add tests** for critical data rules and transformations before relying on the model.
 8. **Update this README** and the roadmap whenever a phase is completed.
 

@@ -42,6 +42,11 @@ MLFLOW_EXPERIMENT_NAME = "telco-churn-model-selection"
 MLFLOW_REGISTERED_MODEL_NAME = "telco-churn-classifier"
 MLFLOW_BEST_MODEL_ALIAS = "champion"
 
+# Inference and FastAPI backend
+DEFAULT_MODEL_PATH = MODELS_DIR / "churn_model.joblib"
+MODEL_PATH_ENV_VAR = "CHURN_MODEL_PATH"
+DEFAULT_DECISION_THRESHOLD = 0.5
+
 
 def ensure_project_dirs() -> None:
     """Create the data and model directories if they do not exist."""
