@@ -2,7 +2,7 @@
 
 A clean, reproducible machine learning project for predicting customer churn using the **IBM Telco Customer Churn** dataset. The layout separates data, exploration, reference documentation, reusable source code, trained model artifacts, and tests so the project can grow without becoming messy.
 
-> **Status:** Phase 3 (exploratory data analysis) is complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. Feature engineering and modeling modules remain documented placeholders for later phases.
+> **Status:** Phase 4 (feature pipeline) is complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline covering imputation, categorical encoding, numerical scaling, stratified train/test splitting, and composed model pipelines. Model training, evaluation, and prediction modules remain documented placeholders for later phases.
 
 ## Repository
 
@@ -14,7 +14,7 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Phase 1 — Project scaffold:** repository layout, dependencies, configuration, documentation, smoke tests, and Git setup.
 - [x] **Phase 2 — Data ingestion:** add the IBM Telco Customer Churn dataset, loader, validation, typed cleaning, data dictionary, and tests.
 - [x] **Phase 3 — Exploratory analysis:** missing-value, duplicate, and outlier checks; class imbalance; customer patterns; visualizations; EDA report and notebook.
-- [ ] **Phase 4 — Feature pipeline:** cleaning, encoding, scaling, and train/validation/test splits in `src/`.
+- [x] **Phase 4 — Feature pipeline:** missing-value imputation, categorical encoding, numerical scaling, stratified train/test splitting, and leak-free pipeline composition in `src/`.
 - [ ] **Phase 5 — Model training:** baseline and comparison models with reproducible experiment settings.
 - [ ] **Phase 6 — Evaluation:** business-aligned metrics, threshold selection, explainability, and error analysis.
 - [ ] **Phase 7 — Prediction and handoff:** inference helpers, model card, and reproducible run instructions.
@@ -58,7 +58,7 @@ The full EDA is documented in [`docs/eda_report.md`](docs/eda_report.md), reprod
 - **Strongest churn signals:** `Contract` (Cramér's V 0.41), `OnlineSecurity` (0.35), `TechSupport` (0.34), `InternetService` (0.32), `PaymentMethod` (0.30), and `tenure` (rank-biserial −0.48; median 10 months for churners vs 38 for retained customers). `gender`, `PhoneService`, and `MultipleLines` have negligible signal.
 - **High-risk segment:** Month-to-month + Fiber optic + Electronic check = **60.4% churn** (n = 1,307); adding `tenure <= 12` raises it to **71.2%** (n = 631).
 - **Low-risk segment:** Two-year contract + no internet = **0.8% churn** (n = 638); two-year contracts overall churn at 2.8%.
-- **Redundancy for Phase 4:** `TotalCharges` correlates with `tenure` at 0.83 and is nearly identical to `tenure × MonthlyCharges` (r = 0.9996; max absolute difference 373.25). Compare keeping it versus using an engineered average-monthly-charge feature.
+- **Redundancy to test in modeling:** `TotalCharges` correlates with `tenure` at 0.83 and is nearly identical to `tenure × MonthlyCharges` (r = 0.9996; max absolute difference 373.25). Compare keeping it versus using an engineered average-monthly-charge feature.
 
 ![Feature associations and numeric correlations](docs/figures/07_associations_and_correlations.png)
 
@@ -74,6 +74,50 @@ $env:PYTHONPATH = "src"
 # macOS / Linux
 PYTHONPATH=src .venv/bin/python -m churn_prediction.eda
 ```
+
+## Preprocessing pipeline
+
+`src/churn_prediction/features.py` provides the reusable scikit-learn preprocessing pipeline. Clean the dataset first, then split before fitting any preprocessing step:
+
+```python
+from churn_prediction.data import clean_telco_churn, load_raw_data
+from churn_prediction.features import build_preprocessor, split_train_test
+
+df = clean_telco_churn(load_raw_data())
+X_train, X_test, y_train, y_test = split_train_test(df)
+
+preprocessor = build_preprocessor()
+X_train_processed = preprocessor.fit_transform(X_train)
+X_test_processed = preprocessor.transform(X_test)
+
+print(X_train_processed.shape)  # (5634, 46)
+print(X_test_processed.shape)   # (1409, 46)
+print(len(preprocessor.get_feature_names_out()))  # 46
+```
+
+The typed cleaner converts `TotalCharges` to numeric and maps the 11 zero-tenure blanks to `0.0`; the pipeline imputers then handle any remaining missing values in training or inference data.
+
+**What the pipeline handles**
+
+- **Leakage-safe columns:** `split_features_target()` removes `customerID` and keeps `Churn` only as the target. `encode_target()` maps `No` to `0` and `Yes` to `1` (returned as `int8`).
+- **Stratified train/test split:** `split_train_test(df)` uses `TEST_SIZE = 0.2` and `RANDOM_STATE = 42` with `stratify=y` by default. On the IBM data this produces 5,634 training rows and 1,409 test rows, each with a 26.54% churn rate and no overlapping customers.
+- **Numeric imputation and scaling:** `tenure`, `MonthlyCharges`, and `TotalCharges` are imputed with the training median (`SimpleImputer(strategy="median")`) and standardized (`StandardScaler`).
+- **Categorical imputation and encoding:** The 16 categorical features — including integer-coded `SeniorCitizen` and valid sentinel levels such as `No internet service` — are imputed with the training mode and one-hot encoded. `OneHotEncoder(handle_unknown="ignore", sparse_output=False)` turns unseen categories at inference time into all-zero indicators instead of raising an error.
+- **No data leakage:** Every median, mode, category list, mean, and standard deviation is learned from `X_train` only during `fit_transform`, and `X_test` is only passed to `transform`. `build_model_pipeline(estimator)` embeds the preprocessor and estimator in one scikit-learn `Pipeline`, keeping preprocessing inside each training fold during cross-validation and model fitting.
+- **Model-ready output:** 46 dense numeric columns: 3 scaled numeric features plus 43 one-hot categorical indicators, with no `NaN` values.
+
+Combine preprocessing and an estimator in a single pipeline for Phase 5 modeling:
+
+```python
+from sklearn.linear_model import LogisticRegression
+from churn_prediction.features import build_model_pipeline
+
+model = build_model_pipeline(LogisticRegression(max_iter=1000))
+model.fit(X_train, y_train)
+predictions = model.predict(X_test)
+```
+
+The pipeline helpers are covered by `tests/test_features.py`, which checks missing-value imputation, training-only statistics, one-hot encoding, unseen category handling, stratified splits, and exclusion of `customerID` and `Churn` from features.
 
 ## Project structure
 
@@ -96,7 +140,7 @@ customer-churn-prediction/
 │       ├── config.py                     # Project paths and dataset constants
 │       ├── data.py                       # Loading, validation, and typed cleaning
 │       ├── eda.py                        # EDA summaries, association tests, and figures
-│       ├── features.py                   # Feature engineering and preprocessing
+│       ├── features.py                   # Leakage-safe splitting, imputation, encoding, scaling, and model pipelines
 │       ├── train.py                      # Training and saving models
 │       ├── evaluate.py                   # Metrics and error analysis
 │       └── predict.py                    # Scoring new customer records
@@ -105,6 +149,7 @@ customer-churn-prediction/
 │   ├── __init__.py
 │   ├── test_data.py                      # Loader, validation, and typing tests
 │   ├── test_eda.py                       # EDA summaries, associations, and figure tests
+│   ├── test_features.py                  # Preprocessing pipeline and leakage tests
 │   └── test_project_structure.py         # Project layout smoke tests
 ├── .gitignore
 ├── pyproject.toml                        # pytest and Ruff configuration
@@ -121,7 +166,7 @@ customer-churn-prediction/
 | `notebooks/` | Data loading, exploratory analysis, plots, and quick experiments. `01_exploratory_analysis.ipynb` walks through quality checks, patterns, and regenerates the EDA figures. Move stable, reusable logic into `src/` instead of importing notebook code. |
 | `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, and prediction. |
 | `models/` | Saved trained pipelines, encoders, and model metadata (for example `.joblib` files). Artifacts are ignored by Git. |
-| `tests/` | Automated checks for data validation, EDA summaries and figures, feature transformations, model behavior, and the project layout. |
+| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, and the project layout. |
 
 ## Getting started
 
@@ -201,7 +246,7 @@ python -m unittest discover -s tests -v
 ## Suggested workflow
 
 1. **Understand the data** in `notebooks/` and `docs/eda_report.md`, then start feature work from the data dictionary in `docs/data_dictionary.md`.
-2. **Move reusable logic** for loading, cleaning, and feature engineering into `src/churn_prediction/`.
+2. **Build on the feature pipeline** in `src/churn_prediction/features.py`; keep split-first preprocessing inside the scikit-learn `Pipeline` so training folds remain isolated.
 3. **Train and compare models** using `src/churn_prediction/train.py`, choosing metrics that reflect the business goal (for example recall on likely churners, not accuracy alone).
 4. **Save artifacts** such as the fitted preprocessing + model pipeline in `models/`.
 5. **Evaluate and explain** the final model with `evaluate.py` and `predict.py`.

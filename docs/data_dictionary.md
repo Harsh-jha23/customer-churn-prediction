@@ -81,7 +81,7 @@ After `clean_telco_churn()`, `TotalCharges` has 7,043 non-missing `float64` valu
 
 | Raw pandas dtype | Columns | Meaning and modeling notes |
 | --- | --- | --- |
-| `str` (text) | 18 columns, including `customerID` and the target `Churn` | Text and categorical values. All are low-cardinality (2–4 levels) except `customerID`, which is unique. In pandas 2.x these columns appear as `object`. Casting them to `category` or encoding them belongs in Phase 4. |
+| `str` (text) | 18 columns, including `customerID` and the target `Churn` | Text and categorical values. All are low-cardinality (2–4 levels) except `customerID`, which is unique. In pandas 2.x these columns appear as `object`. The Phase 4 preprocessing pipeline in `src/churn_prediction/features.py` imputes and one-hot encodes the 16 categorical features, while `customerID` is dropped before modeling. |
 | `int64` (integer) | `SeniorCitizen`, `tenure` | `tenure` is a count of months (discrete numeric). `SeniorCitizen` is a 0/1 flag and should be treated as binary categorical, not as a continuous number. |
 | `float64` (decimal) | `MonthlyCharges` | Continuous numeric value. `TotalCharges` becomes `float64` after typed cleaning. |
 
