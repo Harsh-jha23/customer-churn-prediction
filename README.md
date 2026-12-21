@@ -2,7 +2,7 @@
 
 A clean, reproducible machine learning project for predicting customer churn using the **IBM Telco Customer Churn** dataset. The layout separates data, exploration, reference documentation, reusable source code, trained model artifacts, and tests so the project can grow without becoming messy.
 
-> **Status:** Phase 5 (model training and tuning) is complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md). Evaluation enhancements and prediction helpers remain documented placeholders for later phases.
+> **Status:** Phase 5 (model training and tuning) and SHAP explainability are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), and global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md). Threshold selection, probability calibration, error analysis, and prediction helpers remain for later phases.
 
 ## Repository
 
@@ -16,7 +16,8 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Phase 3 — Exploratory analysis:** missing-value, duplicate, and outlier checks; class imbalance; customer patterns; visualizations; EDA report and notebook.
 - [x] **Phase 4 — Feature pipeline:** missing-value imputation, categorical encoding, numerical scaling, stratified train/test splitting, and leak-free pipeline composition in `src/`.
 - [x] **Phase 5 — Model training and tuning:** Logistic Regression, Decision Tree, Random Forest, and XGBoost with leakage-safe pipelines, 5-fold cross-validation hyperparameter tuning, precision/recall/F1/PR-AUC/ROC-AUC comparison, report, chart, and tests.
-- [ ] **Phase 6 — Evaluation:** business-aligned metrics, threshold selection, explainability, and error analysis.
+- [x] **SHAP explainability:** TreeExplainer global feature importance, beeswarm summary, and individual customer waterfall explanations for the selected XGBoost model, with report, figures, and tests.
+- [ ] **Phase 6 — Evaluation:** threshold selection, probability calibration, error analysis, and business-aligned retention economics.
 - [ ] **Phase 7 — Prediction and handoff:** inference helpers, model card, and reproducible run instructions.
 
 ## Dataset
@@ -165,9 +166,60 @@ All models account for the 26.54% churn rate: Logistic Regression, Decision Tree
 - **Tuning substantially improved Random Forest:** compared with the Phase 5 baseline, test recall rose from **0.7059** to **0.7914**, F1 from **0.6111** to **0.6265**, and ROC-AUC from **0.8349** to **0.8425**, mainly by limiting depth and leaf size.
 - **PR-AUC matters for this imbalanced target:** churners are 26.54% of the data (no-skill PR-AUC 0.2654), and XGBoost's **0.6607** test PR-AUC is the strongest result. Decision Tree has the best precision (**0.5305**) but lower recall (**0.7674**), while RF is close on F1 (**0.6265**).
 - **XGBoost generalizes reasonably well:** its training ROC-AUC is **0.8704** versus **0.8465** on test (gap **0.0239**), and its PR-AUC gap is **0.0444**. With the current `PRIMARY_METRIC = "roc_auc"`, XGBoost is selected as the best model.
-- **Threshold and retention economics remain Phase 6 work:** balanced weighting pushes recall up at the cost of precision around 0.50–0.53 at the default 0.5 threshold, and XGBoost's `scale_pos_weight` probabilities are not calibrated. Threshold selection, calibration, and explainability are still pending.
+- **Threshold and retention economics remain Phase 6 work:** balanced weighting pushes recall up at the cost of precision around 0.50–0.53 at the default 0.5 threshold, and XGBoost's `scale_pos_weight` probabilities are not calibrated. Threshold selection, calibration, and error analysis are still pending; SHAP explainability is complete.
 
 ![Tuned model comparison on the held-out test set](docs/figures/08_model_comparison.png)
+
+## SHAP explainability
+
+Global and individual explanations for the selected XGBoost model are implemented in [`src/churn_prediction/explain.py`](src/churn_prediction/explain.py) and documented in full in [`docs/explainability.md`](docs/explainability.md). After training saves `models/churn_model.joblib`, generate the figures and console summaries with:
+
+```powershell
+# Windows (PowerShell)
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m churn_prediction.explain
+```
+
+```bash
+# macOS / Linux
+PYTHONPATH=src .venv/bin/python -m churn_prediction.explain
+```
+
+`TreeExplainer` computes SHAP values in log-odds on the 46 model-ready columns for the **1,409 held-out test customers**, then sums one-hot indicators back to the **19 original features**. The grouped explanations are exactly additive: base log-odds `0.0133` plus a customer's SHAP values equals the predicted log-odds, and its sigmoid equals the predicted churn probability. Because XGBoost was fitted with `scale_pos_weight`, these probabilities rank risk well but are not yet calibrated.
+
+**Global feature importance — held-out test set, mean |SHAP| in log-odds**
+
+| Rank | Feature | Mean &#124;SHAP&#124; | Mean signed SHAP |
+| ---: | --- | ---: | ---: |
+| 1 | `Contract` | 0.7526 | -0.1727 |
+| 2 | `tenure` | 0.4382 | -0.1333 |
+| 3 | `InternetService` | 0.2630 | -0.0592 |
+| 4 | `OnlineSecurity` | 0.2525 | -0.0505 |
+| 5 | `MonthlyCharges` | 0.2090 | -0.0670 |
+| 6 | `TechSupport` | 0.1891 | -0.0448 |
+| 7 | `PaymentMethod` | 0.1826 | -0.0383 |
+| 8 | `PaperlessBilling` | 0.1265 | -0.0246 |
+| 9 | `TotalCharges` | 0.1221 | -0.0445 |
+| 10 | `MultipleLines` | 0.1056 | -0.0101 |
+
+`StreamingMovies`, `StreamingTV`, and `OnlineBackup` follow, while `gender`, `PhoneService`, `DeviceProtection`, and `Partner` have mean |SHAP| below 0.015. The full 19-feature table and value-specific beeswarm directions are in [`docs/explainability.md`](docs/explainability.md).
+
+![Global SHAP feature importance](docs/figures/09_shap_global_importance.png)
+
+![SHAP beeswarm summary](docs/figures/10_shap_beeswarm.png)
+
+**Individual prediction explanations**
+
+Two deterministic test-set examples show how feature contributions combine from the base log-odds `0.0133`:
+
+- **High-risk customer `5178-LMXOP` — predicted churn 95.8%** (actual: churn; final log-odds `3.1279`). A new month-to-month fiber customer with tenure 1, monthly/total charges 95.1, electronic-check payment, no online security or tech support, paperless billing, and streaming services. Top contributions: `tenure=1` (+0.7975), `Contract=Month-to-month` (+0.5413), `TotalCharges=95.1` (+0.2718), `InternetService=Fiber optic` (+0.2309), `TechSupport=No` (+0.1922), `OnlineSecurity=No` (+0.1915), `PaymentMethod=Electronic check` (+0.1728), and `MultipleLines=Yes` (+0.1578).
+- **Low-risk customer `1927-QEWMY` — predicted churn 1.0%** (actual: retained; final log-odds `-4.6308`). A 72-month customer on a two-year contract with no internet service, monthly charges 20.5, credit-card automatic payment, and no paperless billing. Top contributions: `Contract=Two year` (-1.4274), `tenure=72` (-1.1940), `OnlineSecurity=No internet service` (-0.3650), `MonthlyCharges=20.5` (-0.3556), `InternetService=No` (-0.2540), `TotalCharges=1502.25` (-0.2386), `PaymentMethod=Credit card (automatic)` (-0.2089), and `TechSupport=No internet service` (-0.2057).
+
+![High-risk customer SHAP waterfall](docs/figures/11_shap_waterfall_high_risk.png)
+
+![Low-risk customer SHAP waterfall](docs/figures/12_shap_waterfall_low_risk.png)
+
+SHAP explains the model's behavior, not causality. The reusable API is `compute_shap_explanation()`, `global_feature_importance()`, and `explain_customer()` in `churn_prediction.explain`.
 
 ## Project structure
 
@@ -182,7 +234,8 @@ customer-churn-prediction/
 │   ├── data_dictionary.md                # Feature definitions, dtypes, target, and quality notes
 │   ├── eda_report.md                     # EDA findings, quality checks, patterns, and modeling notes
 │   ├── model_comparison.md               # Tuned CV/test metrics, XGBoost results, chart, and interpretation
-│   └── figures/                          # Saved EDA and model comparison charts (PNG)
+│   ├── explainability.md                 # SHAP methodology, global importance, individual waterfalls, and limits
+│   └── figures/                          # Saved EDA, model comparison, and SHAP charts (PNG)
 ├── notebooks/
 │   └── 01_exploratory_analysis.ipynb     # Full EDA: quality checks, patterns, and visualizations
 ├── src/
@@ -194,6 +247,7 @@ customer-churn-prediction/
 │       ├── features.py                   # Leakage-safe splitting, imputation, encoding, scaling, and model pipelines
 │       ├── train.py                      # Cross-validation tuning for LR/DT/RF/XGBoost, selection, and persistence
 │       ├── evaluate.py                   # Precision, recall, F1, PR-AUC, ROC-AUC metrics and comparison chart
+│       ├── explain.py                    # SHAP global importance and individual customer explanations
 │       └── predict.py                    # Scoring new customer records
 ├── models/                               # Trained model artifacts (not committed)
 ├── tests/
@@ -203,6 +257,7 @@ customer-churn-prediction/
 │   ├── test_features.py                  # Preprocessing pipeline and leakage tests
 │   ├── test_evaluate.py                  # Metric and comparison chart tests
 │   ├── test_train.py                     # Training, model selection, and persistence tests
+│   ├── test_explain.py                   # SHAP grouping, additivity, plots, and artifact tests
 │   └── test_project_structure.py         # Project layout smoke tests
 ├── .gitignore
 ├── pyproject.toml                        # pytest and Ruff configuration
@@ -215,11 +270,11 @@ customer-churn-prediction/
 | Folder | Purpose |
 | --- | --- |
 | `data/` | All dataset files. `raw/` holds the original, never-edited IBM CSV; `interim/` holds in-progress cleaned data; `processed/` holds final model-ready tables and splits. Data files are ignored by Git. |
-| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, and saved charts in `docs/figures/`. |
+| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, and saved charts in `docs/figures/`. |
 | `notebooks/` | Data loading, exploratory analysis, plots, and quick experiments. `01_exploratory_analysis.ipynb` walks through quality checks, patterns, and regenerates the EDA figures. Move stable, reusable logic into `src/` instead of importing notebook code. |
-| `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, and prediction. |
+| `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, explainability, and prediction. |
 | `models/` | Saved trained preprocessing + model pipelines (for example `churn_model.joblib`) and metadata. Artifacts are ignored by Git. |
-| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, and the project layout. |
+| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, SHAP explanations, and the project layout. |
 
 ## Getting started
 
@@ -302,7 +357,7 @@ python -m unittest discover -s tests -v
 2. **Build on the feature pipeline** in `src/churn_prediction/features.py`; keep split-first preprocessing inside the scikit-learn `Pipeline` so training folds remain isolated.
 3. **Tune and compare models** with `src/churn_prediction/train.py` using cross-validation and metrics that reflect the business goal (for example recall, PR-AUC, and ROC-AUC on likely churners, not accuracy alone). Review the tuned comparison in [`docs/model_comparison.md`](docs/model_comparison.md).
 4. **Save artifacts** such as the fitted preprocessing + model pipeline in `models/`.
-5. **Evaluate and explain** the final model with `evaluate.py` and `predict.py`.
+5. **Evaluate and explain** the final model with `evaluate.py`, `explain.py`, and later `predict.py`.
 6. **Add tests** for critical data rules and transformations before relying on the model.
 7. **Update this README** and the roadmap whenever a phase is completed.
 

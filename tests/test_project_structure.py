@@ -38,6 +38,7 @@ class TestProjectStructure(unittest.TestCase):
             "docs/data_dictionary.md",
             "docs/eda_report.md",
             "docs/model_comparison.md",
+            "docs/explainability.md",
         ]
         for relative_file in relative_files:
             with self.subTest(relative_file=relative_file):
