@@ -35,6 +35,13 @@ CV_FOLDS = 5
 # precision, and F1 are also reported to reflect the imbalanced churn class.
 PRIMARY_METRIC = "roc_auc"
 
+# MLflow tracking and model registry (local SQLite backend)
+MLFLOW_DB_PATH = PROJECT_ROOT / "mlflow.db"
+MLFLOW_ARTIFACT_DIR = PROJECT_ROOT / "mlartifacts"
+MLFLOW_EXPERIMENT_NAME = "telco-churn-model-selection"
+MLFLOW_REGISTERED_MODEL_NAME = "telco-churn-classifier"
+MLFLOW_BEST_MODEL_ALIAS = "champion"
+
 
 def ensure_project_dirs() -> None:
     """Create the data and model directories if they do not exist."""

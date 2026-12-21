@@ -245,6 +245,7 @@ class TestModelSelectionAndPersistence(unittest.TestCase):
                 random_state=42,
                 cv_folds=2,
                 param_grids=COMPACT_GRIDS,
+                track_mlflow=False,
             )
 
             self.assertEqual(artifact_path, Path(tmp_dir) / train.MODEL_ARTIFACT_NAME)

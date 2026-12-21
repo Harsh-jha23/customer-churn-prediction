@@ -39,6 +39,7 @@ class TestProjectStructure(unittest.TestCase):
             "docs/eda_report.md",
             "docs/model_comparison.md",
             "docs/explainability.md",
+            "docs/mlflow_tracking.md",
         ]
         for relative_file in relative_files:
             with self.subTest(relative_file=relative_file):
@@ -51,6 +52,11 @@ class TestProjectStructure(unittest.TestCase):
         self.assertEqual(config.PROCESSED_DATA_DIR, PROJECT_ROOT / "data" / "processed")
         self.assertEqual(config.MODELS_DIR, PROJECT_ROOT / "models")
         self.assertEqual(config.EDA_FIGURES_DIR, PROJECT_ROOT / "docs" / "figures")
+        self.assertEqual(config.MLFLOW_DB_PATH, PROJECT_ROOT / "mlflow.db")
+        self.assertEqual(config.MLFLOW_ARTIFACT_DIR, PROJECT_ROOT / "mlartifacts")
+        self.assertEqual(config.MLFLOW_EXPERIMENT_NAME, "telco-churn-model-selection")
+        self.assertEqual(config.MLFLOW_REGISTERED_MODEL_NAME, "telco-churn-classifier")
+        self.assertEqual(config.MLFLOW_BEST_MODEL_ALIAS, "champion")
 
 
 if __name__ == "__main__":

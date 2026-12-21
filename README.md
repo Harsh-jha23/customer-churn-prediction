@@ -2,7 +2,7 @@
 
 A clean, reproducible machine learning project for predicting customer churn using the **IBM Telco Customer Churn** dataset. The layout separates data, exploration, reference documentation, reusable source code, trained model artifacts, and tests so the project can grow without becoming messy.
 
-> **Status:** Phase 5 (model training and tuning) and SHAP explainability are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), and global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md). Threshold selection, probability calibration, error analysis, and prediction helpers remain for later phases.
+> **Status:** Phase 5 (model training and tuning), SHAP explainability, and MLflow experiment tracking/model registration are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md), and MLflow runs plus the registered best pipeline are documented in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md). Threshold selection, probability calibration, error analysis, and prediction helpers remain for later phases.
 
 ## Repository
 
@@ -17,6 +17,7 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Phase 4 — Feature pipeline:** missing-value imputation, categorical encoding, numerical scaling, stratified train/test splitting, and leak-free pipeline composition in `src/`.
 - [x] **Phase 5 — Model training and tuning:** Logistic Regression, Decision Tree, Random Forest, and XGBoost with leakage-safe pipelines, 5-fold cross-validation hyperparameter tuning, precision/recall/F1/PR-AUC/ROC-AUC comparison, report, chart, and tests.
 - [x] **SHAP explainability:** TreeExplainer global feature importance, beeswarm summary, and individual customer waterfall explanations for the selected XGBoost model, with report, figures, and tests.
+- [x] **MLflow tracking and model registry:** per-model experiment runs with parameters, metrics, tags, charts, and pipeline artifacts; versioned registration of the CV-selected best model with a `champion` alias.
 - [ ] **Phase 6 — Evaluation:** threshold selection, probability calibration, error analysis, and business-aligned retention economics.
 - [ ] **Phase 7 — Prediction and handoff:** inference helpers, model card, and reproducible run instructions.
 
@@ -137,7 +138,7 @@ $env:PYTHONPATH = "src"
 PYTHONPATH=src .venv/bin/python -m churn_prediction.train
 ```
 
-The command makes one stratified split (5,634 train / 1,409 test rows), tunes each candidate's preprocessing + estimator pipeline with **5-fold stratified cross-validation on the training split only**, selects hyperparameters and the best model by cross-validated ROC-AUC, evaluates every tuned pipeline once on the held-out test set, saves the winner to `models/churn_model.joblib` (git-ignored), and regenerates the chart. The test set is never used for tuning or model selection.
+The command makes one stratified split (5,634 train / 1,409 test rows), tunes each candidate's preprocessing + estimator pipeline with **5-fold stratified cross-validation on the training split only**, selects hyperparameters and the best model by cross-validated ROC-AUC, evaluates every tuned pipeline once on the held-out test set, saves the winner to `models/churn_model.joblib` (git-ignored), regenerates the chart, logs four MLflow experiment runs, and registers the best pipeline as a new version of `telco-churn-classifier` in the Model Registry (git-ignored local SQLite store). The test set is never used for tuning or model selection.
 
 All models account for the 26.54% churn rate: Logistic Regression, Decision Tree, and Random Forest use `class_weight="balanced"`, and XGBoost uses `scale_pos_weight=2.7686` from the training split. Precision, recall, and F1-score are for the churn class at the default 0.5 threshold; PR-AUC (average precision) and ROC-AUC use predicted churn probabilities.
 
@@ -165,7 +166,7 @@ All models account for the 26.54% churn rate: Logistic Regression, Decision Tree
 - **The ranking gap is modest:** XGBoost's test ROC-AUC is only **0.0040** above Random Forest (**0.8425**) and **0.0057** above Logistic Regression (**0.8408**). CV ROC-AUC standard deviations are about **0.010–0.013**, so simpler logistic regression remains competitive if calibration or explainability is prioritized.
 - **Tuning substantially improved Random Forest:** compared with the Phase 5 baseline, test recall rose from **0.7059** to **0.7914**, F1 from **0.6111** to **0.6265**, and ROC-AUC from **0.8349** to **0.8425**, mainly by limiting depth and leaf size.
 - **PR-AUC matters for this imbalanced target:** churners are 26.54% of the data (no-skill PR-AUC 0.2654), and XGBoost's **0.6607** test PR-AUC is the strongest result. Decision Tree has the best precision (**0.5305**) but lower recall (**0.7674**), while RF is close on F1 (**0.6265**).
-- **XGBoost generalizes reasonably well:** its training ROC-AUC is **0.8704** versus **0.8465** on test (gap **0.0239**), and its PR-AUC gap is **0.0444**. With the current `PRIMARY_METRIC = "roc_auc"`, XGBoost is selected as the best model.
+- **XGBoost generalizes reasonably well:** its training ROC-AUC is **0.8704** versus **0.8465** on test (gap **0.0239**), and its PR-AUC gap is **0.0444**. With the current `PRIMARY_METRIC = "roc_auc"`, XGBoost is selected as the best model and registered in MLflow.
 - **Threshold and retention economics remain Phase 6 work:** balanced weighting pushes recall up at the cost of precision around 0.50–0.53 at the default 0.5 threshold, and XGBoost's `scale_pos_weight` probabilities are not calibrated. Threshold selection, calibration, and error analysis are still pending; SHAP explainability is complete.
 
 ![Tuned model comparison on the held-out test set](docs/figures/08_model_comparison.png)
@@ -221,6 +222,18 @@ Two deterministic test-set examples show how feature contributions combine from 
 
 SHAP explains the model's behavior, not causality. The reusable API is `compute_shap_explanation()`, `global_feature_importance()`, and `explain_customer()` in `churn_prediction.explain`.
 
+## MLflow experiment tracking and model registry
+
+MLflow tracking is implemented in [`src/churn_prediction/tracking.py`](src/churn_prediction/tracking.py) and is called automatically by [`src/churn_prediction/train.py`](src/churn_prediction/train.py). Each training run logs four experiment runs to `telco-churn-model-selection` — one per candidate model — with selected hyperparameters, CV mean/std metrics, held-out test metrics, and tags, plus the fitted scikit-learn pipeline, signature, input example, and comparison chart on the best run. The CV-selected best pipeline is registered as a new version of `telco-churn-classifier` and promoted with the `champion` alias; the first run creates version `1` (`models:/telco-churn-classifier/1`, alias URI `models:/telco-churn-classifier@champion`). Held-out test metrics are tracking metadata only and never drive selection or registration.
+
+The local backend uses `mlflow.db` and `mlartifacts/`; both are git-ignored. Override the backend with `MLFLOW_TRACKING_URI` if needed. Browse runs and model versions with:
+
+```powershell
+.\.venv\Scripts\mlflow.exe ui --backend-store-uri "sqlite:///mlflow.db" --default-artifact-root "mlartifacts" --port 5000
+```
+
+Full details, logged fields, registry metadata, and example client calls are in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md).
+
 ## Project structure
 
 ```text
@@ -235,6 +248,7 @@ customer-churn-prediction/
 │   ├── eda_report.md                     # EDA findings, quality checks, patterns, and modeling notes
 │   ├── model_comparison.md               # Tuned CV/test metrics, XGBoost results, chart, and interpretation
 │   ├── explainability.md                 # SHAP methodology, global importance, individual waterfalls, and limits
+│   ├── mlflow_tracking.md                # MLflow experiments, logged fields, registry versions/alias, and UI usage
 │   └── figures/                          # Saved EDA, model comparison, and SHAP charts (PNG)
 ├── notebooks/
 │   └── 01_exploratory_analysis.ipynb     # Full EDA: quality checks, patterns, and visualizations
@@ -248,7 +262,8 @@ customer-churn-prediction/
 │       ├── train.py                      # Cross-validation tuning for LR/DT/RF/XGBoost, selection, and persistence
 │       ├── evaluate.py                   # Precision, recall, F1, PR-AUC, ROC-AUC metrics and comparison chart
 │       ├── explain.py                    # SHAP global importance and individual customer explanations
-│       └── predict.py                    # Scoring new customer records
+│       ├── tracking.py                   # MLflow runs, metrics/params/artifacts, registry versions and alias
+│       ├── predict.py                    # Scoring new customer records
 ├── models/                               # Trained model artifacts (not committed)
 ├── tests/
 │   ├── __init__.py
@@ -258,6 +273,7 @@ customer-churn-prediction/
 │   ├── test_evaluate.py                  # Metric and comparison chart tests
 │   ├── test_train.py                     # Training, model selection, and persistence tests
 │   ├── test_explain.py                   # SHAP grouping, additivity, plots, and artifact tests
+│   ├── test_tracking.py                  # MLflow tracking, registry, alias, and reload tests
 │   └── test_project_structure.py         # Project layout smoke tests
 ├── .gitignore
 ├── pyproject.toml                        # pytest and Ruff configuration
@@ -270,11 +286,11 @@ customer-churn-prediction/
 | Folder | Purpose |
 | --- | --- |
 | `data/` | All dataset files. `raw/` holds the original, never-edited IBM CSV; `interim/` holds in-progress cleaned data; `processed/` holds final model-ready tables and splits. Data files are ignored by Git. |
-| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, and saved charts in `docs/figures/`. |
+| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, the MLflow tracking/registry report, and saved charts in `docs/figures/`. |
 | `notebooks/` | Data loading, exploratory analysis, plots, and quick experiments. `01_exploratory_analysis.ipynb` walks through quality checks, patterns, and regenerates the EDA figures. Move stable, reusable logic into `src/` instead of importing notebook code. |
-| `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, explainability, and prediction. |
+| `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, explainability, tracking, and prediction. |
 | `models/` | Saved trained preprocessing + model pipelines (for example `churn_model.joblib`) and metadata. Artifacts are ignored by Git. |
-| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, SHAP explanations, and the project layout. |
+| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, SHAP explanations, MLflow tracking/registry, and the project layout. |
 
 ## Getting started
 
@@ -356,10 +372,11 @@ python -m unittest discover -s tests -v
 1. **Understand the data** in `notebooks/` and `docs/eda_report.md`, then start feature work from the data dictionary in `docs/data_dictionary.md`.
 2. **Build on the feature pipeline** in `src/churn_prediction/features.py`; keep split-first preprocessing inside the scikit-learn `Pipeline` so training folds remain isolated.
 3. **Tune and compare models** with `src/churn_prediction/train.py` using cross-validation and metrics that reflect the business goal (for example recall, PR-AUC, and ROC-AUC on likely churners, not accuracy alone). Review the tuned comparison in [`docs/model_comparison.md`](docs/model_comparison.md).
-4. **Save artifacts** such as the fitted preprocessing + model pipeline in `models/`.
-5. **Evaluate and explain** the final model with `evaluate.py`, `explain.py`, and later `predict.py`.
-6. **Add tests** for critical data rules and transformations before relying on the model.
-7. **Update this README** and the roadmap whenever a phase is completed.
+4. **Track and register runs** with MLflow via `train.py`; inspect the experiment and `champion` model version in the local `mlflow.db` store (see [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md)). Never commit the local store or artifacts.
+5. **Save artifacts** such as the fitted preprocessing + model pipeline in `models/`.
+6. **Evaluate and explain** the final model with `evaluate.py`, `explain.py`, and later `predict.py`.
+7. **Add tests** for critical data rules and transformations before relying on the model.
+8. **Update this README** and the roadmap whenever a phase is completed.
 
 ## Commit and push workflow
 

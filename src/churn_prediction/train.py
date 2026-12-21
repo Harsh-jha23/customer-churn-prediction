@@ -14,6 +14,8 @@ from xgboost import XGBClassifier
 from .config import (
     CV_FOLDS,
     EDA_FIGURES_DIR,
+    MLFLOW_EXPERIMENT_NAME,
+    MLFLOW_REGISTERED_MODEL_NAME,
     MODELS_DIR,
     PRIMARY_METRIC,
     RANDOM_STATE,
@@ -22,7 +24,8 @@ from .config import (
 )
 from .data import clean_telco_churn, load_raw_data
 from .evaluate import METRIC_NAMES, evaluate_model, plot_model_comparison
-from .features import build_model_pipeline, split_train_test
+from .features import FEATURE_COLUMNS, build_model_pipeline, split_train_test
+from .tracking import log_training_results
 
 MODEL_NAMES = ("Logistic Regression", "Decision Tree", "Random Forest", "XGBoost")
 MODEL_ARTIFACT_NAME = "churn_model.joblib"
@@ -275,6 +278,11 @@ def save_model(model: Pipeline, path: str | Path) -> Path:
     return destination
 
 
+def _build_input_example(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a small raw-feature frame for MLflow signature inference."""
+    return df.loc[:, list(FEATURE_COLUMNS)].head(2).copy()
+
+
 def _format_params(params: dict[str, object]) -> str:
     """Format sklearn pipeline parameters without the ``model__`` prefix."""
     return ", ".join(f"{name.removeprefix('model__')}={value!r}" for name, value in params.items())
@@ -290,15 +298,23 @@ def train_model(
     cv_folds: int = CV_FOLDS,
     param_grids: dict[str, dict[str, list[object]]] | None = None,
     n_jobs: int = 1,
+    track_mlflow: bool = True,
+    mlflow_tracking_uri: str | Path | None = None,
+    mlflow_experiment_name: str = MLFLOW_EXPERIMENT_NAME,
+    mlflow_artifact_location: str | Path | None = None,
+    registered_model_name: str = MLFLOW_REGISTERED_MODEL_NAME,
+    chart_path: str | Path | None = None,
 ) -> Path:
     """Tune the candidate models, select the best by CV, and save its pipeline.
 
     Selection uses the cross-validation score for ``metric`` (ROC-AUC by
     default) on the training split; held-out test metrics are not used to pick
     the winner. The returned artifact is a fitted preprocessing + estimator
-    pipeline.
+    pipeline. When ``track_mlflow`` is true (the default), all candidate runs
+    are logged to MLflow and the selected best model is registered in the
+    Model Registry. Pass ``track_mlflow=False`` for isolated offline tests.
     """
-    cv_results, _, fitted_models, _ = train_and_compare_models(
+    cv_results, test_results, fitted_models, best_params = train_and_compare_models(
         df,
         target=target,
         test_size=test_size,
@@ -308,10 +324,29 @@ def train_model(
         n_jobs=n_jobs,
     )
     best_model_name = select_best_model(cv_results, metric=metric)
-    return save_model(
+    artifact_path = save_model(
         fitted_models[best_model_name],
         Path(models_dir) / MODEL_ARTIFACT_NAME,
     )
+    if track_mlflow:
+        log_training_results(
+            cv_results,
+            test_results,
+            fitted_models,
+            best_params,
+            best_model_name,
+            chart_path=chart_path,
+            input_example=_build_input_example(df),
+            tracking_uri=mlflow_tracking_uri,
+            experiment_name=mlflow_experiment_name,
+            artifact_location=mlflow_artifact_location,
+            registered_model_name=registered_model_name,
+            cv_folds=cv_folds,
+            random_state=random_state,
+            test_size=test_size,
+            primary_metric=metric,
+        )
+    return artifact_path
 
 
 def main() -> None:
@@ -337,8 +372,29 @@ def main() -> None:
         MODELS_DIR / MODEL_ARTIFACT_NAME,
     )
     figure_path = plot_model_comparison(test_results, MODEL_COMPARISON_FIGURE)
+    tracking = log_training_results(
+        cv_results,
+        test_results,
+        fitted_models,
+        best_params,
+        best_model_name,
+        chart_path=figure_path,
+        input_example=_build_input_example(df),
+    )
+
     print(f"Saved best pipeline: {artifact_path}")
     print(f"Saved comparison chart: {figure_path}")
+    print(f"\nMLflow tracking URI: {tracking.tracking_uri}")
+    print(f"MLflow experiment: {tracking.experiment_name} (id={tracking.experiment_id})")
+    for model_name, run_id in tracking.run_ids.items():
+        marker = " (best)" if model_name == tracking.best_model_name else ""
+        print(f"  {model_name}{marker}: run_id={run_id}")
+    print(
+        f"Registered model: {tracking.registered_model_name} "
+        f"version {tracking.registered_model_version} "
+        f"(alias: {tracking.registered_model_alias})"
+    )
+    print(f"Registered model URI: {tracking.model_uri}")
 
 
 if __name__ == "__main__":

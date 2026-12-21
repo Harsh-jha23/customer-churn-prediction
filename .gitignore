@@ -50,6 +50,12 @@ models/*
 *.pt
 *.h5
 
+# MLflow tracking store and artifacts
+mlflow.db
+mlflow.db-*
+mlartifacts/
+mlruns/
+
 # Build artifacts
 build/
 dist/

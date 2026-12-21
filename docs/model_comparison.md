@@ -1,6 +1,6 @@
 # Tuned Model Comparison — IBM Telco Customer Churn
 
-This report compares four churn classifiers — Logistic Regression, Decision Tree, Random Forest, and XGBoost — trained with the leakage-safe preprocessing pipeline in [`src/churn_prediction/features.py`](../src/churn_prediction/features.py), tuned with stratified cross-validation, and evaluated by [`src/churn_prediction/evaluate.py`](../src/churn_prediction/evaluate.py). The executable entry point is:
+This report compares four churn classifiers — Logistic Regression, Decision Tree, Random Forest, and XGBoost — trained with the leakage-safe preprocessing pipeline in [`src/churn_prediction/features.py`](../src/churn_prediction/features.py), tuned with stratified cross-validation, and evaluated by [`src/churn_prediction/evaluate.py`](../src/churn_prediction/evaluate.py). Runs, metrics, pipeline artifacts, and the registered best model version are tracked in MLflow via [`src/churn_prediction/tracking.py`](../src/churn_prediction/tracking.py); see [`mlflow_tracking.md`](mlflow_tracking.md). The executable entry point is:
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -89,7 +89,7 @@ XGBoost catches **300 of 374** test churners (**80.2%** recall) and misses **74*
 - These results use one stratified train/test split and 5-fold CV; repeated cross-validation or nested CV would quantify fold and split variance more thoroughly.
 - Precision, recall, and F1 use the default 0.5 threshold, and class weighting makes probabilities uncalibrated. Threshold selection, probability calibration, and retention-cost analysis belong to Phase 6.
 - The EDA found that `TotalCharges` is nearly `tenure × MonthlyCharges` (r = 0.9996). Feature engineering decisions such as keeping it, dropping it, or deriving average monthly charges remain worth testing in a validation-safe experiment.
-- Error analysis by tenure, contract, internet service, and payment method, plus feature importance/SHAP explainability, should guide how the selected XGBoost model is used in retention outreach.
+- Error analysis by tenure, contract, internet service, and payment method should guide how the selected XGBoost model is used in retention outreach. SHAP explainability is already implemented in [`explainability.md`](explainability.md).
 - The grid spaces are deliberately compact for reproducible local tuning. Any expansion should continue to happen inside cross-validation, never on the held-out test set.
 
 ## Reproduce checks
@@ -97,7 +97,7 @@ XGBoost catches **300 of 374** test churners (**80.2%** recall) and misses **74*
 ```powershell
 $env:PYTHONPATH = "src"
 .\.venv\Scripts\python.exe -m churn_prediction.train
-.\.venv\Scripts\python.exe -m pytest tests\test_train.py tests\test_evaluate.py
+.\.venv\Scripts\python.exe -m pytest tests\test_train.py tests\test_evaluate.py tests\test_tracking.py
 ```
 
-The training command tunes all four candidates with 5-fold cross-validation, prints the CV and held-out test tables plus selected hyperparameters, selects the best model by CV ROC-AUC, saves that fitted pipeline to `models/churn_model.joblib` (git-ignored), and regenerates [`docs/figures/08_model_comparison.png`](figures/08_model_comparison.png). Model artifacts are intentionally ignored by Git.
+The training command tunes all four candidates with 5-fold cross-validation, prints the CV and held-out test tables plus selected hyperparameters, selects the best model by CV ROC-AUC, saves that fitted pipeline to `models/churn_model.joblib` (git-ignored), regenerates [`docs/figures/08_model_comparison.png`](figures/08_model_comparison.png), logs a run per candidate to the local MLflow experiment, and registers the selected pipeline as a version of `telco-churn-classifier` with the `champion` alias. Model artifacts, `mlflow.db`, and `mlartifacts/` are intentionally ignored by Git.
