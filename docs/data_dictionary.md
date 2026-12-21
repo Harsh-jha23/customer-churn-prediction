@@ -13,7 +13,7 @@
 | Shape | 7,043 rows × 21 columns (20 input features + 1 target) |
 | License / reuse | The upstream README lists the code pattern under Apache 2.0. Confirm IBM's terms before redistributing the raw dataset. |
 
-The raw CSV is intentionally **not committed** to this repository. Download it into `data/raw/`; the download commands and checksum are documented in the root [README](../README.md).
+The raw CSV is intentionally **not committed** to this repository. Download it into `data/raw/`; the download commands and checksum are documented in the root [README](../README.md). For data-quality profiling, customer patterns, and visualizations, see the [EDA report](eda_report.md).
 
 ## Loading the data with pandas
 

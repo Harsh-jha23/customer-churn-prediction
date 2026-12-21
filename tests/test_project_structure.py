@@ -9,7 +9,7 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from churn_prediction import config  # noqa: E402
+from churn_prediction import config
 
 
 class TestProjectStructure(unittest.TestCase):
@@ -19,6 +19,8 @@ class TestProjectStructure(unittest.TestCase):
             "data/raw",
             "data/interim",
             "data/processed",
+            "docs",
+            "docs/figures",
             "notebooks",
             "src/churn_prediction",
             "models",
@@ -29,7 +31,14 @@ class TestProjectStructure(unittest.TestCase):
                 self.assertTrue((PROJECT_ROOT / relative_dir).is_dir())
 
     def test_required_project_files_exist(self) -> None:
-        for relative_file in ["README.md", "requirements.txt", ".gitignore"]:
+        relative_files = [
+            "README.md",
+            "requirements.txt",
+            ".gitignore",
+            "docs/data_dictionary.md",
+            "docs/eda_report.md",
+        ]
+        for relative_file in relative_files:
             with self.subTest(relative_file=relative_file):
                 self.assertTrue((PROJECT_ROOT / relative_file).is_file())
 
@@ -39,6 +48,7 @@ class TestProjectStructure(unittest.TestCase):
         self.assertEqual(config.INTERIM_DATA_DIR, PROJECT_ROOT / "data" / "interim")
         self.assertEqual(config.PROCESSED_DATA_DIR, PROJECT_ROOT / "data" / "processed")
         self.assertEqual(config.MODELS_DIR, PROJECT_ROOT / "models")
+        self.assertEqual(config.EDA_FIGURES_DIR, PROJECT_ROOT / "docs" / "figures")
 
 
 if __name__ == "__main__":

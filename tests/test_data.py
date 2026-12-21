@@ -12,8 +12,8 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from churn_prediction.config import RAW_DATA_FILE, RAW_DATA_PATH, TARGET_COLUMN  # noqa: E402
-from churn_prediction.data import (  # noqa: E402
+from churn_prediction.config import RAW_DATA_FILE, RAW_DATA_PATH, TARGET_COLUMN
+from churn_prediction.data import (
     EXPECTED_COLUMNS,
     clean_telco_churn,
     load_raw_data,

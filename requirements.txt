@@ -1,6 +1,7 @@
 # Core data processing and modeling
 numpy>=1.26
 pandas>=2.2
+scipy>=1.11
 scikit-learn>=1.4
 joblib>=1.3
 
