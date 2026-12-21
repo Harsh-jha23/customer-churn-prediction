@@ -12,8 +12,20 @@ MODELS_DIR = PROJECT_ROOT / "models"
 NOTEBOOKS_DIR = PROJECT_ROOT / "notebooks"
 TESTS_DIR = PROJECT_ROOT / "tests"
 
-# Defaults to confirm or adjust once the dataset and target definition are chosen.
-TARGET_COLUMN = "churn"
+# IBM Telco Customer Churn dataset
+DATASET_NAME = "IBM Telco Customer Churn"
+DATASET_SOURCE_URL = (
+    "https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/"
+    "master/data/Telco-Customer-Churn.csv"
+)
+RAW_DATA_FILE = "Telco-Customer-Churn.csv"
+RAW_DATA_PATH = RAW_DATA_DIR / RAW_DATA_FILE
+
+ID_COLUMN = "customerID"
+TARGET_COLUMN = "Churn"
+TARGET_NEGATIVE_LABEL = "No"
+TARGET_POSITIVE_LABEL = "Yes"
+
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
 # TODO: Replace with the metric that matches the business objective.
