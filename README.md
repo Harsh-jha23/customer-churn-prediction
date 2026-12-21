@@ -2,7 +2,7 @@
 
 A clean, reproducible machine learning project for predicting customer churn using the **IBM Telco Customer Churn** dataset. The layout separates data, exploration, reference documentation, reusable source code, trained model artifacts, and tests so the project can grow without becoming messy.
 
-> **Status:** Phase 5 (model training) is complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` train and compare Logistic Regression, Decision Tree, and Random Forest baselines using precision, recall, F1-score, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md). Evaluation enhancements and prediction helpers remain documented placeholders for later phases.
+> **Status:** Phase 5 (model training and tuning) is complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md). Evaluation enhancements and prediction helpers remain documented placeholders for later phases.
 
 ## Repository
 
@@ -15,7 +15,7 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Phase 2 — Data ingestion:** add the IBM Telco Customer Churn dataset, loader, validation, typed cleaning, data dictionary, and tests.
 - [x] **Phase 3 — Exploratory analysis:** missing-value, duplicate, and outlier checks; class imbalance; customer patterns; visualizations; EDA report and notebook.
 - [x] **Phase 4 — Feature pipeline:** missing-value imputation, categorical encoding, numerical scaling, stratified train/test splitting, and leak-free pipeline composition in `src/`.
-- [x] **Phase 5 — Model training:** Logistic Regression, Decision Tree, and Random Forest baselines with leakage-safe pipelines, precision/recall/F1/ROC-AUC comparison, report, chart, and tests.
+- [x] **Phase 5 — Model training and tuning:** Logistic Regression, Decision Tree, Random Forest, and XGBoost with leakage-safe pipelines, 5-fold cross-validation hyperparameter tuning, precision/recall/F1/PR-AUC/ROC-AUC comparison, report, chart, and tests.
 - [ ] **Phase 6 — Evaluation:** business-aligned metrics, threshold selection, explainability, and error analysis.
 - [ ] **Phase 7 — Prediction and handoff:** inference helpers, model card, and reproducible run instructions.
 
@@ -106,7 +106,7 @@ The typed cleaner converts `TotalCharges` to numeric and maps the 11 zero-tenure
 - **No data leakage:** Every median, mode, category list, mean, and standard deviation is learned from `X_train` only during `fit_transform`, and `X_test` is only passed to `transform`. `build_model_pipeline(estimator)` embeds the preprocessor and estimator in one scikit-learn `Pipeline`, keeping preprocessing inside each training fold during cross-validation and model fitting.
 - **Model-ready output:** 46 dense numeric columns: 3 scaled numeric features plus 43 one-hot categorical indicators, with no `NaN` values.
 
-The baselines in Phase 5 wrap preprocessing and each estimator in a single pipeline:
+The candidate models in Phase 5 wrap preprocessing and each estimator in a single pipeline:
 
 ```python
 from sklearn.linear_model import LogisticRegression
@@ -119,11 +119,11 @@ predictions = model.predict(X_test)
 
 The pipeline helpers are covered by `tests/test_features.py`, which checks missing-value imputation, training-only statistics, one-hot encoding, unseen category handling, stratified splits, and exclusion of `customerID` and `Churn` from features.
 
-## Model training and comparison
+## Model training, tuning, and comparison
 
-The baseline comparison is documented in [`docs/model_comparison.md`](docs/model_comparison.md), implemented in [`src/churn_prediction/train.py`](src/churn_prediction/train.py) and [`src/churn_prediction/evaluate.py`](src/churn_prediction/evaluate.py), and visualized in [`docs/figures/08_model_comparison.png`](docs/figures/08_model_comparison.png).
+The tuned comparison is documented in [`docs/model_comparison.md`](docs/model_comparison.md), implemented in [`src/churn_prediction/train.py`](src/churn_prediction/train.py) and [`src/churn_prediction/evaluate.py`](src/churn_prediction/evaluate.py), and visualized in [`docs/figures/08_model_comparison.png`](docs/figures/08_model_comparison.png).
 
-Train all three models on the cleaned dataset with one command:
+Tune and compare all four models on the cleaned dataset with one command:
 
 ```powershell
 # Windows (PowerShell)
@@ -136,26 +136,38 @@ $env:PYTHONPATH = "src"
 PYTHONPATH=src .venv/bin/python -m churn_prediction.train
 ```
 
-The command makes one stratified split (5,634 train / 1,409 test rows), fits preprocessing inside each model pipeline on the training rows only, evaluates on the held-out test set, prints the comparison table, saves the best pipeline by ROC-AUC to `models/churn_model.joblib` (git-ignored), and regenerates the chart.
+The command makes one stratified split (5,634 train / 1,409 test rows), tunes each candidate's preprocessing + estimator pipeline with **5-fold stratified cross-validation on the training split only**, selects hyperparameters and the best model by cross-validated ROC-AUC, evaluates every tuned pipeline once on the held-out test set, saves the winner to `models/churn_model.joblib` (git-ignored), and regenerates the chart. The test set is never used for tuning or model selection.
 
-**Test-set results**
+All models account for the 26.54% churn rate: Logistic Regression, Decision Tree, and Random Forest use `class_weight="balanced"`, and XGBoost uses `scale_pos_weight=2.7686` from the training split. Precision, recall, and F1-score are for the churn class at the default 0.5 threshold; PR-AUC (average precision) and ROC-AUC use predicted churn probabilities.
 
-| Model | Precision | Recall | F1-score | ROC-AUC |
-| --- | ---: | ---: | ---: | ---: |
-| Logistic Regression | 0.5043 | 0.7834 | 0.6136 | **0.8415** |
-| Decision Tree | 0.5060 | **0.7914** | **0.6173** | 0.8336 |
-| Random Forest | **0.5388** | 0.7059 | 0.6111 | 0.8349 |
+**5-fold cross-validation results (training split means)**
 
-All models use `class_weight="balanced"` because churners are 26.54% of the data; precision, recall, and F1 are for the churn class at the default 0.5 threshold, and ROC-AUC uses predicted churn probabilities.
+| Model | Precision | Recall | F1-score | PR-AUC | ROC-AUC | Selected parameters |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Logistic Regression | 0.5162 | 0.8000 | 0.6274 | 0.6590 | 0.8462 ± 0.0127 | `alpha=0.1` |
+| Decision Tree | 0.5043 | 0.7953 | 0.6170 | 0.6167 | 0.8285 ± 0.0119 | `criterion='gini'`, `max_depth=6`, `min_samples_leaf=40` |
+| Random Forest | 0.5279 | 0.7967 | **0.6348** | 0.6605 | 0.8472 ± 0.0095 | `max_depth=8`, `max_features='sqrt'`, `min_samples_leaf=4` |
+| **XGBoost** | 0.5227 | **0.8067** | 0.6343 | **0.6706** | **0.8495 ± 0.0111** | `learning_rate=0.05`, `max_depth=3`, `min_child_weight=5`, `n_estimators=150`, `subsample=0.8` |
+
+**Held-out test results (tuned models)**
+
+| Model | Precision | Recall | F1-score | PR-AUC | ROC-AUC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Logistic Regression | 0.5034 | 0.7834 | 0.6130 | 0.6271 | 0.8408 |
+| Decision Tree | **0.5305** | 0.7674 | 0.6273 | 0.6237 | 0.8325 |
+| Random Forest | 0.5184 | 0.7914 | 0.6265 | 0.6502 | 0.8425 |
+| **XGBoost** | 0.5164 | **0.8021** | **0.6283** | **0.6607** | **0.8465** |
 
 **Key takeaways**
 
-- **ROC-AUC is close across all three:** Logistic Regression leads at **0.8415**, followed by Random Forest (0.8349) and Decision Tree (0.8336). Its ranking quality across thresholds is similar to the tree models, while its train/test AUC gap is smallest (0.8492 vs 0.8415).
-- **Logistic Regression and Decision Tree emphasize recall:** they catch 78.3% and 79.1% of test churners (293 and 296 of 374), with Decision Tree posting the top F1-score (0.6173) by a very small margin over Logistic Regression (0.6136).
-- **Random Forest is the most precise but misses more churners:** precision is 0.5388, but recall drops to 0.7059 (110 missed churners), and its training ROC-AUC of 0.9873 shows substantially more overfitting than the other models.
-- **Threshold and cost matter:** balanced class weights deliberately trade precision (~0.50–0.54) for higher recall, and all F1 scores are close (~0.61). Phase 6 should evaluate repeated cross-validation, threshold selection, and business costs before choosing the final operating model. With the current `PRIMARY_METRIC = "roc_auc"`, Logistic Regression is selected as the best baseline.
+- **XGBoost is the best validated model:** it leads cross-validation on ROC-AUC (**0.8495**), PR-AUC (**0.6706**), and recall (**0.8067**), and repeats the lead on the held-out test set with **0.8465** ROC-AUC, **0.6607** PR-AUC, **0.8021** recall, and **0.6283** F1. It catches **300 of 374** test churners, missing 74 while flagging 281 retained customers.
+- **The ranking gap is modest:** XGBoost's test ROC-AUC is only **0.0040** above Random Forest (**0.8425**) and **0.0057** above Logistic Regression (**0.8408**). CV ROC-AUC standard deviations are about **0.010–0.013**, so simpler logistic regression remains competitive if calibration or explainability is prioritized.
+- **Tuning substantially improved Random Forest:** compared with the Phase 5 baseline, test recall rose from **0.7059** to **0.7914**, F1 from **0.6111** to **0.6265**, and ROC-AUC from **0.8349** to **0.8425**, mainly by limiting depth and leaf size.
+- **PR-AUC matters for this imbalanced target:** churners are 26.54% of the data (no-skill PR-AUC 0.2654), and XGBoost's **0.6607** test PR-AUC is the strongest result. Decision Tree has the best precision (**0.5305**) but lower recall (**0.7674**), while RF is close on F1 (**0.6265**).
+- **XGBoost generalizes reasonably well:** its training ROC-AUC is **0.8704** versus **0.8465** on test (gap **0.0239**), and its PR-AUC gap is **0.0444**. With the current `PRIMARY_METRIC = "roc_auc"`, XGBoost is selected as the best model.
+- **Threshold and retention economics remain Phase 6 work:** balanced weighting pushes recall up at the cost of precision around 0.50–0.53 at the default 0.5 threshold, and XGBoost's `scale_pos_weight` probabilities are not calibrated. Threshold selection, calibration, and explainability are still pending.
 
-![Model comparison on the held-out test set](docs/figures/08_model_comparison.png)
+![Tuned model comparison on the held-out test set](docs/figures/08_model_comparison.png)
 
 ## Project structure
 
@@ -169,7 +181,7 @@ customer-churn-prediction/
 ├── docs/
 │   ├── data_dictionary.md                # Feature definitions, dtypes, target, and quality notes
 │   ├── eda_report.md                     # EDA findings, quality checks, patterns, and modeling notes
-│   ├── model_comparison.md               # Baseline model metrics, chart, and interpretation
+│   ├── model_comparison.md               # Tuned CV/test metrics, XGBoost results, chart, and interpretation
 │   └── figures/                          # Saved EDA and model comparison charts (PNG)
 ├── notebooks/
 │   └── 01_exploratory_analysis.ipynb     # Full EDA: quality checks, patterns, and visualizations
@@ -180,8 +192,8 @@ customer-churn-prediction/
 │       ├── data.py                       # Loading, validation, and typed cleaning
 │       ├── eda.py                        # EDA summaries, association tests, and figures
 │       ├── features.py                   # Leakage-safe splitting, imputation, encoding, scaling, and model pipelines
-│       ├── train.py                      # Baseline training, comparison, selection, and persistence
-│       ├── evaluate.py                   # Precision, recall, F1, ROC-AUC metrics and comparison chart
+│       ├── train.py                      # Cross-validation tuning for LR/DT/RF/XGBoost, selection, and persistence
+│       ├── evaluate.py                   # Precision, recall, F1, PR-AUC, ROC-AUC metrics and comparison chart
 │       └── predict.py                    # Scoring new customer records
 ├── models/                               # Trained model artifacts (not committed)
 ├── tests/
@@ -203,7 +215,7 @@ customer-churn-prediction/
 | Folder | Purpose |
 | --- | --- |
 | `data/` | All dataset files. `raw/` holds the original, never-edited IBM CSV; `interim/` holds in-progress cleaned data; `processed/` holds final model-ready tables and splits. Data files are ignored by Git. |
-| `docs/` | Project reference documentation: the data dictionary, the EDA report, the baseline model comparison report, and saved charts in `docs/figures/`. |
+| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, and saved charts in `docs/figures/`. |
 | `notebooks/` | Data loading, exploratory analysis, plots, and quick experiments. `01_exploratory_analysis.ipynb` walks through quality checks, patterns, and regenerates the EDA figures. Move stable, reusable logic into `src/` instead of importing notebook code. |
 | `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, and prediction. |
 | `models/` | Saved trained preprocessing + model pipelines (for example `churn_model.joblib`) and metadata. Artifacts are ignored by Git. |
@@ -288,7 +300,7 @@ python -m unittest discover -s tests -v
 
 1. **Understand the data** in `notebooks/` and `docs/eda_report.md`, then start feature work from the data dictionary in `docs/data_dictionary.md`.
 2. **Build on the feature pipeline** in `src/churn_prediction/features.py`; keep split-first preprocessing inside the scikit-learn `Pipeline` so training folds remain isolated.
-3. **Train and compare baselines** with `src/churn_prediction/train.py`, choosing metrics that reflect the business goal (for example recall on likely churners, not accuracy alone). Review the baseline comparison in [`docs/model_comparison.md`](docs/model_comparison.md).
+3. **Tune and compare models** with `src/churn_prediction/train.py` using cross-validation and metrics that reflect the business goal (for example recall, PR-AUC, and ROC-AUC on likely churners, not accuracy alone). Review the tuned comparison in [`docs/model_comparison.md`](docs/model_comparison.md).
 4. **Save artifacts** such as the fitted preprocessing + model pipeline in `models/`.
 5. **Evaluate and explain** the final model with `evaluate.py` and `predict.py`.
 6. **Add tests** for critical data rules and transformations before relying on the model.

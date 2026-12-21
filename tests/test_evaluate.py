@@ -44,14 +44,14 @@ class DecisionOnlyModel:
 
 
 class NoScoreModel:
-    """Classifier stub that cannot produce ROC-AUC scores."""
+    """Classifier stub that cannot produce ranking scores."""
 
     def predict(self, x_data: object) -> np.ndarray:
         return np.array([0, 1, 0, 1])
 
 
 class TestEvaluateModel(unittest.TestCase):
-    def test_computes_precision_recall_f1_and_roc_auc_for_churn(self) -> None:
+    def test_computes_metrics_for_churn_class(self) -> None:
         y_true = pd.Series([1, 0, 1, 0])
         metrics = evaluate.evaluate_model(FixedPredictionModel(), None, y_true)
 
@@ -59,6 +59,7 @@ class TestEvaluateModel(unittest.TestCase):
         self.assertAlmostEqual(metrics["precision"], 0.5)
         self.assertAlmostEqual(metrics["recall"], 0.5)
         self.assertAlmostEqual(metrics["f1"], 0.5)
+        self.assertAlmostEqual(metrics["average_precision"], 0.8333333333333333)
         self.assertAlmostEqual(metrics["roc_auc"], 0.75)
 
     def test_uses_decision_function_when_probabilities_are_absent(self) -> None:
@@ -68,6 +69,7 @@ class TestEvaluateModel(unittest.TestCase):
         self.assertAlmostEqual(metrics["precision"], 1.0)
         self.assertAlmostEqual(metrics["recall"], 1.0)
         self.assertAlmostEqual(metrics["f1"], 1.0)
+        self.assertAlmostEqual(metrics["average_precision"], 0.8333333333333333)
         self.assertAlmostEqual(metrics["roc_auc"], 0.75)
 
     def test_zero_division_returns_zero_metrics(self) -> None:
@@ -83,6 +85,7 @@ class TestEvaluateModel(unittest.TestCase):
         self.assertEqual(metrics["precision"], 0.0)
         self.assertEqual(metrics["recall"], 0.0)
         self.assertEqual(metrics["f1"], 0.0)
+        self.assertAlmostEqual(metrics["average_precision"], 0.5)
         self.assertEqual(metrics["roc_auc"], 0.5)
 
     def test_requires_probability_or_decision_scores(self) -> None:
@@ -97,6 +100,7 @@ class TestPlotModelComparison(unittest.TestCase):
                 "precision": [0.50, 0.60],
                 "recall": [0.80, 0.70],
                 "f1": [0.61, 0.65],
+                "average_precision": [0.72, 0.70],
                 "roc_auc": [0.84, 0.83],
             },
             index=["Model A", "Model B"],

@@ -30,7 +30,9 @@ TARGET_POSITIVE_LABEL = "Yes"
 
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
-# TODO: Replace with the metric that matches the business objective.
+CV_FOLDS = 5
+# ROC-AUC measures ranking quality across all thresholds; PR-AUC, recall,
+# precision, and F1 are also reported to reflect the imbalanced churn class.
 PRIMARY_METRIC = "roc_auc"
 
 
