@@ -47,6 +47,9 @@ DEFAULT_MODEL_PATH = MODELS_DIR / "churn_model.joblib"
 MODEL_PATH_ENV_VAR = "CHURN_MODEL_PATH"
 DEFAULT_DECISION_THRESHOLD = 0.5
 
+# Dashboard prediction history (local, git-ignored under data/processed)
+PREDICTION_HISTORY_PATH = PROCESSED_DATA_DIR / "prediction_history.csv"
+
 
 def ensure_project_dirs() -> None:
     """Create the data and model directories if they do not exist."""

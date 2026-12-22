@@ -41,6 +41,7 @@ class TestProjectStructure(unittest.TestCase):
             "docs/explainability.md",
             "docs/mlflow_tracking.md",
             "docs/api.md",
+            "docs/dashboard.md",
         ]
         for relative_file in relative_files:
             with self.subTest(relative_file=relative_file):
@@ -61,6 +62,20 @@ class TestProjectStructure(unittest.TestCase):
         self.assertEqual(config.DEFAULT_MODEL_PATH, PROJECT_ROOT / "models" / "churn_model.joblib")
         self.assertEqual(config.MODEL_PATH_ENV_VAR, "CHURN_MODEL_PATH")
         self.assertEqual(config.DEFAULT_DECISION_THRESHOLD, 0.5)
+        self.assertEqual(
+            config.PREDICTION_HISTORY_PATH,
+            PROJECT_ROOT / "data" / "processed" / "prediction_history.csv",
+        )
+
+    def test_dashboard_files_exist(self) -> None:
+        relative_files = [
+            "src/churn_prediction/dashboard.py",
+            "tests/test_dashboard.py",
+            ".streamlit/config.toml",
+        ]
+        for relative_file in relative_files:
+            with self.subTest(relative_file=relative_file):
+                self.assertTrue((PROJECT_ROOT / relative_file).is_file())
 
 
 if __name__ == "__main__":
