@@ -1,7 +1,15 @@
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: churn-prediction:local
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: churn-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-churn_prediction}
       POSTGRES_USER: ${POSTGRES_USER:-churn}
@@ -15,6 +23,71 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  api:
+    <<: *app
+    container_name: churn-api
+    command:
+      - uvicorn
+      - churn_prediction.api:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    environment:
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-churn}:${POSTGRES_PASSWORD:-churn}@postgres:5432/${POSTGRES_DB:-churn_prediction}"
+      CHURN_MODEL_PATH: /app/models/churn_model.joblib
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./models:/app/models:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  dashboard:
+    <<: *app
+    container_name: churn-dashboard
+    command:
+      - python
+      - -m
+      - streamlit
+      - run
+      - src/churn_prediction/dashboard.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+    environment:
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-churn}:${POSTGRES_PASSWORD:-churn}@postgres:5432/${POSTGRES_DB:-churn_prediction}"
+      CHURN_MODEL_PATH: /app/models/churn_model.joblib
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    volumes:
+      - ./models:/app/models:ro
+      - ./data:/app/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=5)"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 
 volumes:
   churn_postgres_data:

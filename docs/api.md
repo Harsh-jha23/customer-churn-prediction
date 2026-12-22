@@ -27,6 +27,10 @@ The `app` object is exported as `churn_prediction.api:app` for Uvicorn. The defa
 $env:CHURN_MODEL_PATH = "C:\path\to\model.joblib"
 ```
 
+### Running with Docker Compose
+
+The API is also built into the shared runtime image and orchestrated with PostgreSQL and the dashboard by `compose.yaml`. Train the model on the host first, then run `docker compose up --build -d`. The API is served at <http://localhost:8000> with `/health` and Swagger UI at `/docs`. See [`docs/docker.md`](docker.md) for prerequisites, smoke checks, port/credential overrides, and troubleshooting.
+
 ## Prediction persistence
 
 Successful `/predict` and `/predict/batch` calls are persisted to PostgreSQL through `DATABASE_URL` (see [`docs/database.md`](database.md)). Each request writes one `prediction_requests` row plus one `prediction_history` row per scored customer, including probability, risk band, label, threshold, UTC timestamp, customer details, and raw features. The database is initialized during lifespan startup.

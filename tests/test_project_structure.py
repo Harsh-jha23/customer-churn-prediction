@@ -43,6 +43,9 @@ class TestProjectStructure(unittest.TestCase):
             "docs/api.md",
             "docs/dashboard.md",
             "docs/database.md",
+            "docs/docker.md",
+            "Dockerfile",
+            ".dockerignore",
             "compose.yaml",
             ".env.example",
         ]
@@ -79,6 +82,35 @@ class TestProjectStructure(unittest.TestCase):
         for relative_file in relative_files:
             with self.subTest(relative_file=relative_file):
                 self.assertTrue((PROJECT_ROOT / relative_file).is_file())
+
+    def test_docker_files_define_stack_and_exclude_secrets_and_assets(self) -> None:
+        dockerfile = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        compose = (PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8")
+        dockerignore = (PROJECT_ROOT / ".dockerignore").read_text(encoding="utf-8")
+        docs = (PROJECT_ROOT / "docs" / "docker.md").read_text(encoding="utf-8")
+
+        self.assertIn("FROM python:3.12-slim", dockerfile)
+        self.assertIn("uvicorn", dockerfile)
+        self.assertIn("churn_prediction.api:app", dockerfile)
+        self.assertIn("USER app", dockerfile)
+
+        for service in ("postgres:", "api:", "dashboard:"):
+            self.assertIn(service, compose)
+        self.assertIn("healthcheck:", compose)
+        self.assertIn("depends_on:", compose)
+        self.assertIn("condition: service_healthy", compose)
+        self.assertIn("postgresql+psycopg://", compose)
+        self.assertIn("./models:/app/models:ro", compose)
+        self.assertIn("./data:/app/data:ro", compose)
+        self.assertIn("churn_postgres_data", compose)
+        self.assertIn("_stcore/health", compose)
+
+        ignore_patterns = {line.strip() for line in dockerignore.splitlines() if line.strip()}
+        for pattern in (".env", ".env.*", ".venv", "data", "models", "mlflow.db"):
+            self.assertIn(pattern, ignore_patterns)
+
+        self.assertIn("docker compose up --build -d", docs)
+        self.assertIn("POSTGRES_PASSWORD", docs)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 A clean, reproducible machine learning project for predicting customer churn using the **IBM Telco Customer Churn** dataset. The layout separates data, exploration, reference documentation, reusable source code, trained model artifacts, and tests so the project can grow without becoming messy.
 
-> **Status:** Phases 1–5 (data, EDA, feature pipeline, model training and tuning), SHAP explainability, MLflow experiment tracking/model registration, the FastAPI prediction backend, the Streamlit dashboard, and PostgreSQL prediction persistence are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md), MLflow runs plus the registered best pipeline are documented in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md), the FastAPI service for single/batch scoring and health checks is documented in [`docs/api.md`](docs/api.md), the Streamlit dashboard for portfolio analytics, scoring, feature importance, and prediction history is documented in [`docs/dashboard.md`](docs/dashboard.md), and PostgreSQL prediction request/history persistence is documented in [`docs/database.md`](docs/database.md). Threshold selection, probability calibration, error analysis, and the model card remain for later work.
+> **Status:** Phases 1–5 (data, EDA, feature pipeline, model training and tuning), SHAP explainability, MLflow experiment tracking/model registration, the FastAPI prediction backend, the Streamlit dashboard, PostgreSQL prediction persistence, and the Docker Compose deployment stack are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md), MLflow runs plus the registered best pipeline are documented in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md), the FastAPI service for single/batch scoring and health checks is documented in [`docs/api.md`](docs/api.md), the Streamlit dashboard for portfolio analytics, scoring, feature importance, and prediction history is documented in [`docs/dashboard.md`](docs/dashboard.md), PostgreSQL prediction request/history persistence is documented in [`docs/database.md`](docs/database.md), and Docker Compose setup for PostgreSQL, the API, and the dashboard is documented in [`docs/docker.md`](docs/docker.md). Threshold selection, probability calibration, error analysis, and the model card remain for later work.
 
 ## Repository
 
@@ -21,6 +21,7 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Prediction API:** reusable `load_model`/`predict_churn` inference helpers plus a FastAPI service with single and batch prediction, health checks, strict input validation, and structured error handling.
 - [x] **Streamlit dashboard:** Overview analytics, single/batch churn scoring, risk bands, local and global SHAP drivers, and a persisted prediction-history audit trail in `src/churn_prediction/dashboard.py`.
 - [x] **PostgreSQL persistence:** prediction requests, customer features, churn probabilities, risk bands, UTC timestamps, and prediction history stored through SQLAlchemy + psycopg 3 in `src/churn_prediction/storage.py`, shared by the API and dashboard.
+- [x] **Docker Compose stack:** shared Python runtime image, health-checked PostgreSQL, FastAPI API, and Streamlit dashboard services with `.dockerignore`, `.env.example`, and setup/troubleshooting docs in `docs/docker.md`.
 - [ ] **Phase 6 — Evaluation:** threshold selection, probability calibration, error analysis, and business-aligned retention economics.
 - [ ] **Phase 7 — Prediction and handoff:** model card, calibrated/production inference guidance, and reproducible run instructions.
 
@@ -294,6 +295,23 @@ Prediction requests and per-customer history are stored in PostgreSQL through [`
 
 Each scoring request stores request metadata (`request_id`, source, mode, endpoint, model name, threshold, record count, UTC timestamp, JSONB payload) in `prediction_requests`, and each customer row stores `customerID`, probability, binary prediction, label, risk band, UTC timestamp, key customer details, and full raw features in `prediction_history`. If PostgreSQL is unavailable, predictions still return and the dashboard warns instead of discarding results. Full schema, example queries, and test instructions are in [`docs/database.md`](docs/database.md).
 
+## Docker Compose
+
+The repository includes a single [`Dockerfile`](Dockerfile) shared by the API and dashboard, with [`compose.yaml`](compose.yaml) orchestrating `postgres`, `api`, and `dashboard`. Full setup, smoke checks, configuration variables, and troubleshooting are in [`docs/docker.md`](docs/docker.md).
+
+Prerequisites: download the raw dataset to `data/raw/Telco-Customer-Churn.csv` and train `models/churn_model.joblib` on the host. Then run:
+
+```bash
+docker compose up --build -d
+docker compose ps
+```
+
+- FastAPI docs: <http://localhost:8000/docs>
+- Streamlit dashboard: <http://localhost:8501>
+- PostgreSQL: `localhost:5432`, persisted in the `churn_postgres_data` volume
+
+Copy `.env.example` to `.env` to override ports or database credentials; `.env` is git-ignored. Datasets and models are bind-mounted read-only rather than baked into the image, and `.dockerignore` excludes secrets, data, models, virtual environments, and MLflow stores. Run `docker compose down` to stop the stack or `docker compose down -v` to also reset PostgreSQL data.
+
 ## Project structure
 
 ```text
@@ -311,10 +329,13 @@ customer-churn-prediction/
 │   ├── mlflow_tracking.md                # MLflow experiments, logged fields, registry versions/alias, and UI usage
 │   ├── api.md                            # FastAPI endpoints, schemas, validation rules, and error responses
 │   ├── dashboard.md                      # Streamlit dashboard pages, risk bands, prediction history, and helper tests
-│   ├── database.md                       # PostgreSQL schema, configuration, Docker Compose, and persistence behavior
+│   ├── database.md                       # PostgreSQL schema, configuration, and persistence behavior
+│   ├── docker.md                         # Docker Compose setup, smoke checks, and troubleshooting
 │   └── figures/                          # Saved EDA, model comparison, and SHAP charts (PNG)
-├── .env.example                          # Template for DATABASE_URL and CHURN_MODEL_PATH (copy to git-ignored .env)
-├── compose.yaml                          # Local PostgreSQL service for prediction history
+├── .dockerignore                         # Excludes secrets, datasets, models, tests, and local tooling from images
+├── .env.example                          # Template for Compose ports/credentials and native host settings
+├── Dockerfile                            # Shared FastAPI + Streamlit runtime image
+├── compose.yaml                          # PostgreSQL, API, and dashboard services
 ├── .streamlit/
 │   └── config.toml                       # Light dashboard theme and usage-statistics setting
 ├── notebooks/
@@ -361,7 +382,7 @@ customer-churn-prediction/
 | Folder | Purpose |
 | --- | --- |
 | `data/` | All dataset files. `raw/` holds the original, never-edited IBM CSV; `interim/` holds in-progress cleaned data; `processed/` holds final model-ready tables and splits. Data files are ignored by Git. |
-| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, the MLflow tracking/registry report, the FastAPI reference, the Streamlit dashboard guide, the PostgreSQL persistence guide, and saved charts in `docs/figures/`. |
+| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, the MLflow tracking/registry report, the FastAPI reference, the Streamlit dashboard guide, the PostgreSQL persistence guide, the Docker Compose setup guide, and saved charts in `docs/figures/`. |
 | `notebooks/` | Data loading, exploratory analysis, plots, and quick experiments. `01_exploratory_analysis.ipynb` walks through quality checks, patterns, and regenerates the EDA figures. Move stable, reusable logic into `src/` instead of importing notebook code. |
 | `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, explainability, tracking, inference, PostgreSQL prediction persistence, the FastAPI backend, and the Streamlit dashboard. |
 | `models/` | Saved trained preprocessing + model pipelines (for example `churn_model.joblib`) and metadata. Artifacts are ignored by Git. |
@@ -449,7 +470,7 @@ python -m unittest discover -s tests -v
 3. **Tune and compare models** with `src/churn_prediction/train.py` using cross-validation and metrics that reflect the business goal (for example recall, PR-AUC, and ROC-AUC on likely churners, not accuracy alone). Review the tuned comparison in [`docs/model_comparison.md`](docs/model_comparison.md).
 4. **Track and register runs** with MLflow via `train.py`; inspect the experiment and `champion` model version in the local `mlflow.db` store (see [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md)). Never commit the local store or artifacts.
 5. **Save artifacts** such as the fitted preprocessing + model pipeline in `models/`.
-6. **Evaluate and explain** the final model with `evaluate.py` and `explain.py`, serve predictions with `predict.py` / `api.py` (see [`docs/api.md`](docs/api.md)), and explore or score customers interactively with `dashboard.py` (see [`docs/dashboard.md`](docs/dashboard.md)). Configure `DATABASE_URL` and start PostgreSQL (see [`docs/database.md`](docs/database.md)) to persist prediction requests and history.
+6. **Evaluate and explain** the final model with `evaluate.py` and `explain.py`, serve predictions with `predict.py` / `api.py` (see [`docs/api.md`](docs/api.md)), and explore or score customers interactively with `dashboard.py` (see [`docs/dashboard.md`](docs/dashboard.md)). Configure `DATABASE_URL` and start PostgreSQL (see [`docs/database.md`](docs/database.md)), or run the complete containerized stack with `docker compose up --build -d` (see [`docs/docker.md`](docs/docker.md)), to persist prediction requests and history.
 7. **Add tests** for critical data rules and transformations before relying on the model.
 8. **Update this README** and the roadmap whenever a phase is completed.
 

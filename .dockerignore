@@ -1,0 +1,51 @@
+# Version control and local tooling
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+.venv
+venv
+env
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+htmlcov
+
+# Secrets and local environment overrides (never bake into images)
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+*.p12
+
+# Datasets and model artifacts are mounted at runtime, not built into the image
+data
+models
+*.joblib
+*.pkl
+*.pickle
+*.onnx
+*.pt
+*.h5
+
+# MLflow and notebook outputs are not needed by the runtime containers
+mlflow.db
+mlflow.db-*
+mlartifacts
+mlruns
+notebooks
+.ipynb_checkpoints
+
+# Tests and build noise are not part of the runtime image
+tests
+build
+dist
+*.egg-info

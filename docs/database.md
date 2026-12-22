@@ -27,7 +27,7 @@ export PYTHONPATH=src
 
 ## Starting PostgreSQL locally
 
-A local Docker Compose service is provided in [`compose.yaml`](../compose.yaml):
+The full containerized stack is described in [`docs/docker.md`](docker.md): `docker compose up --build -d` starts PostgreSQL, the FastAPI API on port `8000`, and the Streamlit dashboard on port `8501`. To run only the database for native host development:
 
 ```powershell
 docker compose up -d postgres

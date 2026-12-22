@@ -28,6 +28,10 @@ $env:CHURN_MODEL_PATH = "C:\path\to\model.joblib"
 
 The visual theme is defined in [`.streamlit/config.toml`](../.streamlit/config.toml) (light surface palette, indigo accent, usage statistics disabled). If the raw dataset or model artifact is missing, the dashboard renders a setup screen with the required next steps instead of failing with a traceback.
 
+### Running with Docker Compose
+
+The dashboard is also built into the shared runtime image and orchestrated with PostgreSQL and the API by `compose.yaml`. Train the model and download the raw dataset on the host first, then run `docker compose up --build -d` and open <http://localhost:8501>. The compose service mounts `./models` and `./data` read-only into the container. See [`docs/docker.md`](docker.md) for full setup, smoke checks, configuration variables, and troubleshooting.
+
 ## Pages
 
 | Page | What it shows |
