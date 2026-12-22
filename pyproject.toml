@@ -1,7 +1,12 @@
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q --strict-markers"
+markers = [
+    "unit: fast isolated unit tests",
+    "integration: tests spanning multiple modules or live servers",
+    "postgres: requires a dedicated PostgreSQL database via CHURN_TEST_POSTGRES_URL",
+]
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,29 @@
+name: Docker
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker:
+    name: Validate Docker Compose stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+      - name: Build runtime image
+        run: docker build --tag churn-prediction:ci .
+      - name: Verify application imports inside the image
+        run: >-
+          docker run --rm churn-prediction:ci
+          python -c "import churn_prediction.api, churn_prediction.dashboard, churn_prediction.storage; print('application imports ok')"

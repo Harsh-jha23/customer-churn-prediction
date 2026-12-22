@@ -141,8 +141,7 @@ def clean_telco_churn(df: pd.DataFrame) -> pd.DataFrame:
     if blank_nonzero.any():
         examples = cleaned.loc[blank_nonzero, ID_COLUMN].head(5).tolist()
         raise ValueError(
-            "Blank TotalCharges found for customers with non-zero tenure, "
-            f"for example: {examples}"
+            f"Blank TotalCharges found for customers with non-zero tenure, for example: {examples}"
         )
 
     cleaned["TotalCharges"] = parsed.fillna(0.0).astype(float)

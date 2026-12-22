@@ -156,7 +156,7 @@ GROUP BY r.endpoint;
 
 ```powershell
 $env:PYTHONPATH = "src"
-.\.venv\Scripts\python.exe -m pytest tests\test_storage.py tests\test_api.py tests\test_dashboard.py
+.\.venv\Scripts\python.exe -m pytest tests\unit\test_storage_unit.py tests\integration -ra
 ```
 
-Storage tests exercise configuration parsing (including psycopg URL normalization and PostgreSQL engine creation), request/history round trips, `customer_features` JSON persistence, clearing history with cascading request deletion, and wrapped database errors. Tests use temporary SQLite databases by default so they run without a PostgreSQL server; set up PostgreSQL and run the API/dashboard together for an end-to-end local smoke check against `DATABASE_URL`.
+Storage tests exercise configuration parsing (including psycopg URL normalization and PostgreSQL engine creation), request/history round trips, `customer_features` JSON persistence, clearing history with cascading request deletion, and wrapped database errors. Most tests use temporary SQLite databases so they run without a PostgreSQL server. When `CHURN_TEST_POSTGRES_URL` points at a dedicated PostgreSQL test database, `tests/integration/test_postgres_integration.py` also verifies real PostgreSQL table creation, UUID/JSONB persistence, API persistence, and `ON DELETE CASCADE` behavior. GitHub Actions runs these integration tests against a PostgreSQL 16 service container on every push; see [`docs/testing.md`](testing.md).

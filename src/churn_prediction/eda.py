@@ -81,15 +81,11 @@ def target_summary(df: pd.DataFrame) -> pd.DataFrame:
     counts = df[TARGET_COLUMN].value_counts().reindex(labels, fill_value=0)
     summary = pd.DataFrame({"count": counts.astype(int)})
     total = int(summary["count"].sum())
-    summary["percent"] = (
-        (summary["count"] / total * 100).round(2) if total else np.nan
-    )
+    summary["percent"] = (summary["count"] / total * 100).round(2) if total else np.nan
     return summary
 
 
-def numeric_summary(
-    df: pd.DataFrame, columns: Iterable[str] = NUMERIC_COLUMNS
-) -> pd.DataFrame:
+def numeric_summary(df: pd.DataFrame, columns: Iterable[str] = NUMERIC_COLUMNS) -> pd.DataFrame:
     """Summarize numeric features across all rows and count outliers."""
     columns = list(columns)
     rows = []
@@ -119,9 +115,7 @@ def numeric_summary(
                 "skew": values.skew(),
                 "iqr_lower": lower_fence,
                 "iqr_upper": upper_fence,
-                "iqr_outliers": int(
-                    ((values < lower_fence) | (values > upper_fence)).sum()
-                ),
+                "iqr_outliers": int(((values < lower_fence) | (values > upper_fence)).sum()),
                 "zscore_outliers": int((z_scores.abs() > 3).sum()),
                 "max_abs_z": float(z_scores.abs().max()) if len(z_scores) else np.nan,
             }
@@ -135,9 +129,7 @@ def categorical_churn_summary(df: pd.DataFrame, column: str) -> pd.DataFrame:
         count="size",
         churners=lambda values: int(values.eq(TARGET_POSITIVE_LABEL).sum()),
     )
-    summary["churn_rate_pct"] = (
-        summary["churners"] / summary["count"] * 100
-    ).round(2)
+    summary["churn_rate_pct"] = (summary["churners"] / summary["count"] * 100).round(2)
     return summary.sort_values("churn_rate_pct", ascending=False)
 
 
@@ -148,9 +140,7 @@ def tenure_bucket_churn_summary(df: pd.DataFrame) -> pd.DataFrame:
         count="size",
         churners=lambda values: int(values.eq(TARGET_POSITIVE_LABEL).sum()),
     )
-    summary["churn_rate_pct"] = (
-        summary["churners"] / summary["count"] * 100
-    ).round(2)
+    summary["churn_rate_pct"] = (summary["churners"] / summary["count"] * 100).round(2)
     summary.index.name = "tenure_bucket"
     return summary
 
@@ -165,14 +155,11 @@ def _risk_segment_masks(df: pd.DataFrame) -> dict[str, pd.Series]:
         "Fiber optic": fiber,
         "Electronic check": echeck,
         "Month-to-month + Fiber optic": month_to_month & fiber,
-        "Month-to-month + Fiber optic + Electronic check": (
-            month_to_month & fiber & echeck
-        ),
+        "Month-to-month + Fiber optic + Electronic check": (month_to_month & fiber & echeck),
         "Month-to-month + Fiber optic + Electronic check + tenure <= 12": (
             month_to_month & fiber & echeck & df["tenure"].le(12)
         ),
-        "Two year + No internet": df["Contract"].eq("Two year")
-        & df["InternetService"].eq("No"),
+        "Two year + No internet": df["Contract"].eq("Two year") & df["InternetService"].eq("No"),
     }
 
 
@@ -188,9 +175,7 @@ def risk_segment_summary(df: pd.DataFrame) -> pd.DataFrame:
                 "count": len(segment),
                 "share_pct": round(len(segment) / total * 100, 2) if total else 0.0,
                 "churners": int(segment[TARGET_COLUMN].eq(TARGET_POSITIVE_LABEL).sum()),
-                "churn_rate_pct": (
-                    round(churn_rate(segment), 2) if len(segment) else float("nan")
-                ),
+                "churn_rate_pct": (round(churn_rate(segment), 2) if len(segment) else float("nan")),
             }
         )
     return pd.DataFrame(rows).set_index("segment")
@@ -252,11 +237,7 @@ def feature_association_summary(df: pd.DataFrame) -> pd.DataFrame:
                 "p_value": float(row["mannwhitney_p"]),
             }
         )
-    return (
-        pd.DataFrame(rows)
-        .sort_values("strength", ascending=False)
-        .reset_index(drop=True)
-    )
+    return pd.DataFrame(rows).sort_values("strength", ascending=False).reset_index(drop=True)
 
 
 def numeric_correlation_matrix(df: pd.DataFrame) -> pd.DataFrame:
@@ -300,9 +281,7 @@ def plot_target_imbalance(df: pd.DataFrame) -> plt.Figure:
     ax.set_ylim(0, summary["count"].max() * 1.22)
     ax.set_xlabel("Churn")
     ax.set_ylabel("Number of customers")
-    ax.set_title(
-        f"Churn class balance (n = {total:,}; {ratio:.2f} non-churners per churner)"
-    )
+    ax.set_title(f"Churn class balance (n = {total:,}; {ratio:.2f} non-churners per churner)")
     ax.grid(axis="x", visible=False)
     fig.tight_layout()
     return fig
@@ -378,8 +357,7 @@ def plot_numeric_boxplots_by_churn(df: pd.DataFrame) -> plt.Figure:
         ax.set_ylabel(column)
         ax.grid(axis="x", visible=False)
     fig.suptitle(
-        "Numeric features by churn (box spans Q1-Q3; diamond = mean; "
-        "dots = groupwise outliers)",
+        "Numeric features by churn (box spans Q1-Q3; diamond = mean; dots = groupwise outliers)",
         y=1.03,
         fontsize=14,
     )
@@ -601,9 +579,7 @@ def plot_associations_and_correlations(df: pd.DataFrame) -> plt.Figure:
     return fig
 
 
-def generate_eda_figures(
-    df: pd.DataFrame, output_dir: str | Path = EDA_FIGURES_DIR
-) -> list[Path]:
+def generate_eda_figures(df: pd.DataFrame, output_dir: str | Path = EDA_FIGURES_DIR) -> list[Path]:
     """Create and save all EDA figures, returning their file paths."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

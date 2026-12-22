@@ -45,41 +45,25 @@ def make_eda_frame() -> pd.DataFrame:
                 "Dependents": "Yes" if i % 5 == 0 else "No",
                 "tenure": tenure,
                 "PhoneService": "Yes" if i % 7 else "No",
-                "MultipleLines": (
-                    "No phone service"
-                    if i % 7 == 0
-                    else ("Yes" if i % 2 else "No")
-                ),
+                "MultipleLines": ("No phone service" if i % 7 == 0 else ("Yes" if i % 2 else "No")),
                 "InternetService": service,
                 "OnlineSecurity": (
-                    "No internet service"
-                    if not has_internet
-                    else ("Yes" if i % 2 else "No")
+                    "No internet service" if not has_internet else ("Yes" if i % 2 else "No")
                 ),
                 "OnlineBackup": (
-                    "No internet service"
-                    if not has_internet
-                    else ("Yes" if i % 3 == 0 else "No")
+                    "No internet service" if not has_internet else ("Yes" if i % 3 == 0 else "No")
                 ),
                 "DeviceProtection": (
-                    "No internet service"
-                    if not has_internet
-                    else ("Yes" if i % 3 == 1 else "No")
+                    "No internet service" if not has_internet else ("Yes" if i % 3 == 1 else "No")
                 ),
                 "TechSupport": (
-                    "No internet service"
-                    if not has_internet
-                    else ("Yes" if i % 4 == 0 else "No")
+                    "No internet service" if not has_internet else ("Yes" if i % 4 == 0 else "No")
                 ),
                 "StreamingTV": (
-                    "No internet service"
-                    if not has_internet
-                    else ("Yes" if i % 5 == 0 else "No")
+                    "No internet service" if not has_internet else ("Yes" if i % 5 == 0 else "No")
                 ),
                 "StreamingMovies": (
-                    "No internet service"
-                    if not has_internet
-                    else ("Yes" if i % 5 == 1 else "No")
+                    "No internet service" if not has_internet else ("Yes" if i % 5 == 1 else "No")
                 ),
                 "Contract": contract,
                 "PaperlessBilling": "Yes" if i % 2 else "No",
@@ -87,9 +71,7 @@ def make_eda_frame() -> pd.DataFrame:
                 "MonthlyCharges": monthly_charges,
                 "TotalCharges": tenure * monthly_charges,
                 "Churn": (
-                    "Yes"
-                    if (contract == "Month-to-month" and i % 2 == 0) or i % 9 == 0
-                    else "No"
+                    "Yes" if (contract == "Month-to-month" and i % 2 == 0) or i % 9 == 0 else "No"
                 ),
             }
         )
@@ -206,9 +188,7 @@ class TestRiskSegments(unittest.TestCase):
 
         self.assertIn("Two year + No internet", summary.index)
         self.assertEqual(summary.loc["Month-to-month", "count"], int(mask.sum()))
-        self.assertAlmostEqual(
-            summary.loc["Month-to-month", "churn_rate_pct"], expected_rate
-        )
+        self.assertAlmostEqual(summary.loc["Month-to-month", "churn_rate_pct"], expected_rate)
         self.assertAlmostEqual(
             summary.loc["Month-to-month", "share_pct"],
             round(mask.mean() * 100, 2),
@@ -222,9 +202,7 @@ class TestGenerateEdaFigures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             paths = eda.generate_eda_figures(df, tmp_dir)
 
-            self.assertEqual(
-                [path.name for path in paths], list(eda.EXPECTED_FIGURE_FILES)
-            )
+            self.assertEqual([path.name for path in paths], list(eda.EXPECTED_FIGURE_FILES))
             for path in paths:
                 with self.subTest(path=path.name):
                     self.assertTrue(path.is_file())

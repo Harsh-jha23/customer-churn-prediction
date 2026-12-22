@@ -1,8 +1,11 @@
 # Customer Churn Prediction
 
+[![Tests](https://github.com/Harsh-jha23/customer-churn-prediction/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Harsh-jha23/customer-churn-prediction/actions/workflows/tests.yml)
+[![Docker](https://github.com/Harsh-jha23/customer-churn-prediction/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/Harsh-jha23/customer-churn-prediction/actions/workflows/docker.yml)
+
 A clean, reproducible machine learning project for predicting customer churn using the **IBM Telco Customer Churn** dataset. The layout separates data, exploration, reference documentation, reusable source code, trained model artifacts, and tests so the project can grow without becoming messy.
 
-> **Status:** Phases 1–5 (data, EDA, feature pipeline, model training and tuning), SHAP explainability, MLflow experiment tracking/model registration, the FastAPI prediction backend, the Streamlit dashboard, PostgreSQL prediction persistence, and the Docker Compose deployment stack are complete. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md), MLflow runs plus the registered best pipeline are documented in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md), the FastAPI service for single/batch scoring and health checks is documented in [`docs/api.md`](docs/api.md), the Streamlit dashboard for portfolio analytics, scoring, feature importance, and prediction history is documented in [`docs/dashboard.md`](docs/dashboard.md), PostgreSQL prediction request/history persistence is documented in [`docs/database.md`](docs/database.md), and Docker Compose setup for PostgreSQL, the API, and the dashboard is documented in [`docs/docker.md`](docs/docker.md). Threshold selection, probability calibration, error analysis, and the model card remain for later work.
+> **Status:** Phases 1–5 (data, EDA, feature pipeline, model training and tuning), SHAP explainability, MLflow experiment tracking/model registration, the FastAPI prediction backend, the Streamlit dashboard, PostgreSQL prediction persistence, and the Docker Compose deployment stack are complete, alongside pytest unit/integration suites and GitHub Actions CI workflows. The IBM Telco Customer Churn data is loaded, validated, and typed by `churn_prediction.data`, profiled in `docs/eda_report.md`, and explored with visualizations in `notebooks/01_exploratory_analysis.ipynb`. `churn_prediction.features` provides a leakage-safe scikit-learn preprocessing pipeline, and `churn_prediction.train` + `churn_prediction.evaluate` tune and compare Logistic Regression, Decision Tree, Random Forest, and XGBoost with 5-fold cross-validation using precision, recall, F1-score, PR-AUC, and ROC-AUC. Results are documented in [`docs/model_comparison.md`](docs/model_comparison.md), global and individual SHAP explanations for the selected XGBoost model are documented in [`docs/explainability.md`](docs/explainability.md), MLflow runs plus the registered best pipeline are documented in [`docs/mlflow_tracking.md`](docs/mlflow_tracking.md), the FastAPI service for single/batch scoring and health checks is documented in [`docs/api.md`](docs/api.md), the Streamlit dashboard for portfolio analytics, scoring, feature importance, and prediction history is documented in [`docs/dashboard.md`](docs/dashboard.md), PostgreSQL prediction request/history persistence is documented in [`docs/database.md`](docs/database.md), Docker Compose setup for PostgreSQL, the API, and the dashboard is documented in [`docs/docker.md`](docs/docker.md), and the pytest suites plus GitHub Actions workflows are documented in [`docs/testing.md`](docs/testing.md). Threshold selection, probability calibration, error analysis, and the model card remain for later work.
 
 ## Repository
 
@@ -22,6 +25,7 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Streamlit dashboard:** Overview analytics, single/batch churn scoring, risk bands, local and global SHAP drivers, and a persisted prediction-history audit trail in `src/churn_prediction/dashboard.py`.
 - [x] **PostgreSQL persistence:** prediction requests, customer features, churn probabilities, risk bands, UTC timestamps, and prediction history stored through SQLAlchemy + psycopg 3 in `src/churn_prediction/storage.py`, shared by the API and dashboard.
 - [x] **Docker Compose stack:** shared Python runtime image, health-checked PostgreSQL, FastAPI API, and Streamlit dashboard services with `.dockerignore`, `.env.example`, and setup/troubleshooting docs in `docs/docker.md`.
+- [x] **Testing and CI:** pytest-native unit and integration suites (including live Uvicorn/Streamlit and PostgreSQL persistence tests) plus GitHub Actions workflows for lint, tests, and Docker image validation.
 - [ ] **Phase 6 — Evaluation:** threshold selection, probability calibration, error analysis, and business-aligned retention economics.
 - [ ] **Phase 7 — Prediction and handoff:** model card, calibrated/production inference guidance, and reproducible run instructions.
 
@@ -331,7 +335,12 @@ customer-churn-prediction/
 │   ├── dashboard.md                      # Streamlit dashboard pages, risk bands, prediction history, and helper tests
 │   ├── database.md                       # PostgreSQL schema, configuration, and persistence behavior
 │   ├── docker.md                         # Docker Compose setup, smoke checks, and troubleshooting
-│   └── figures/                          # Saved EDA, model comparison, and SHAP charts (PNG)
+│   ├── testing.md                        # Pytest unit/integration suites, markers, and CI workflows
+│   ├── figures/                          # Saved EDA, model comparison, and SHAP charts (PNG)
+├── .github/
+│   └── workflows/
+│       ├── tests.yml                     # Lint, unit/regression tests, and PostgreSQL/live-server integration tests
+│       └── docker.yml                    # Compose config validation and runtime image build checks
 ├── .dockerignore                         # Excludes secrets, datasets, models, tests, and local tooling from images
 ├── .env.example                          # Template for Compose ports/credentials and native host settings
 ├── Dockerfile                            # Shared FastAPI + Streamlit runtime image
@@ -358,6 +367,17 @@ customer-churn-prediction/
 ├── models/                               # Trained model artifacts (not committed)
 ├── tests/
 │   ├── __init__.py
+│   ├── conftest.py                       # Shared pytest fixtures: synthetic fitted model and SQLite store
+│   ├── helpers.py                        # Shared synthetic customer fixtures for inference tests
+│   ├── integration/
+│   │   ├── test_api_integration.py       # FastAPI scoring, persistence, and unavailable-database flows
+│   │   ├── test_postgres_integration.py  # Optional live PostgreSQL persistence tests (CHURN_TEST_POSTGRES_URL)
+│   │   ├── test_scoring_storage_integration.py  # Dashboard scoring, risk bands, and storage round trips
+│   │   └── test_server_integration.py    # Live Uvicorn and Streamlit server health/startup tests
+│   ├── unit/
+│   │   ├── test_api_schema_unit.py       # Pydantic schemas and API helper tests
+│   │   ├── test_prediction_unit.py       # Inference, feature, training, evaluation, and cleaning tests
+│   │   └── test_storage_unit.py          # Risk bands, history helpers, URL config, and PostgreSQL DDL tests
 │   ├── test_data.py                      # Loader, validation, and typing tests
 │   ├── test_eda.py                       # EDA summaries, associations, and figure tests
 │   ├── test_features.py                  # Preprocessing pipeline and leakage tests
@@ -369,8 +389,7 @@ customer-churn-prediction/
 │   ├── test_api.py                       # FastAPI endpoint, validation, health, error, and persistence tests
 │   ├── test_dashboard.py                 # Risk-band, history-validation, and dashboard helper tests
 │   ├── test_storage.py                   # PostgreSQL repository, schema round-trip, and error tests
-│   ├── helpers.py                        # Shared synthetic customer fixtures for inference tests
-│   └── test_project_structure.py         # Project layout smoke tests
+│   └── test_project_structure.py         # Project layout, Docker, docs, and workflow smoke tests
 ├── .gitignore
 ├── pyproject.toml                        # pytest and Ruff configuration
 ├── requirements.txt
@@ -382,11 +401,11 @@ customer-churn-prediction/
 | Folder | Purpose |
 | --- | --- |
 | `data/` | All dataset files. `raw/` holds the original, never-edited IBM CSV; `interim/` holds in-progress cleaned data; `processed/` holds final model-ready tables and splits. Data files are ignored by Git. |
-| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, the MLflow tracking/registry report, the FastAPI reference, the Streamlit dashboard guide, the PostgreSQL persistence guide, the Docker Compose setup guide, and saved charts in `docs/figures/`. |
+| `docs/` | Project reference documentation: the data dictionary, the EDA report, the tuned model comparison report, the SHAP explainability report, the MLflow tracking/registry report, the FastAPI reference, the Streamlit dashboard guide, the PostgreSQL persistence guide, the Docker Compose setup guide, the testing and CI guide, and saved charts in `docs/figures/`. |
 | `notebooks/` | Data loading, exploratory analysis, plots, and quick experiments. `01_exploratory_analysis.ipynb` walks through quality checks, patterns, and regenerates the EDA figures. Move stable, reusable logic into `src/` instead of importing notebook code. |
 | `src/` | The reusable Python package `churn_prediction`, split into focused modules for configuration, data loading, EDA, feature engineering, training, evaluation, explainability, tracking, inference, PostgreSQL prediction persistence, the FastAPI backend, and the Streamlit dashboard. |
 | `models/` | Saved trained preprocessing + model pipelines (for example `churn_model.joblib`) and metadata. Artifacts are ignored by Git. |
-| `tests/` | Automated checks for data validation, EDA summaries and figures, preprocessing and leakage safeguards, model behavior, SHAP explanations, MLflow tracking/registry, inference/API behavior, dashboard helpers, and the project layout. |
+| `tests/` | Automated pytest suites: module-level regression tests plus `tests/unit/` and `tests/integration/` covering data validation, EDA, preprocessing, model behavior, SHAP, MLflow, inference, API, dashboard, storage, live servers, PostgreSQL, Docker, docs, and CI workflow structure. |
 
 ## Getting started
 
@@ -457,11 +476,36 @@ Then open `notebooks/01_exploratory_analysis.ipynb`. It loads and validates `dat
 pytest
 ```
 
-The tests can also run with the standard library test runner:
+Focused suites and markers:
+
+```bash
+pytest tests/unit -q                  # new pytest unit tests
+pytest -m "not integration" -q        # existing regression suite + unit tests
+pytest -m "integration" -ra           # API/dashboard/server/PostgreSQL integration tests
+pytest -m "integration and postgres" -ra  # requires CHURN_TEST_POSTGRES_URL
+```
+
+Lint and formatting:
+
+```bash
+ruff check src tests
+ruff format --check src tests
+```
+
+The tests can also run with the standard library test runner for the classic regression modules:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+### 6. Continuous integration
+
+GitHub Actions runs on every push, pull request, and manual dispatch:
+
+- **`.github/workflows/tests.yml`** — Ruff lint/format, the unit and regression suite on Python 3.12, and integration tests with a live PostgreSQL 16 service plus live Uvicorn/Streamlit server checks.
+- **`.github/workflows/docker.yml`** — validates `compose.yaml`, builds the shared runtime image, and verifies application imports inside the container.
+
+See [`docs/testing.md`](docs/testing.md) for the test layout, markers, PostgreSQL integration setup, and workflow details.
 
 ## Suggested workflow
 

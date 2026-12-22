@@ -44,6 +44,7 @@ class TestProjectStructure(unittest.TestCase):
             "docs/dashboard.md",
             "docs/database.md",
             "docs/docker.md",
+            "docs/testing.md",
             "Dockerfile",
             ".dockerignore",
             "compose.yaml",
@@ -111,6 +112,39 @@ class TestProjectStructure(unittest.TestCase):
 
         self.assertIn("docker compose up --build -d", docs)
         self.assertIn("POSTGRES_PASSWORD", docs)
+
+    def test_pytest_and_github_actions_workflows_exist(self) -> None:
+        tests_workflow = (PROJECT_ROOT / ".github" / "workflows" / "tests.yml").read_text(
+            encoding="utf-8"
+        )
+        docker_workflow = (PROJECT_ROOT / ".github" / "workflows" / "docker.yml").read_text(
+            encoding="utf-8"
+        )
+        pyproject = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        testing_docs = (PROJECT_ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+
+        self.assertTrue((PROJECT_ROOT / "tests" / "unit").is_dir())
+        self.assertTrue((PROJECT_ROOT / "tests" / "integration").is_dir())
+        self.assertTrue((PROJECT_ROOT / "tests" / "conftest.py").is_file())
+
+        for workflow in (tests_workflow, docker_workflow):
+            self.assertIn("push:", workflow)
+            self.assertIn("pull_request:", workflow)
+            self.assertIn("actions/checkout@v4", workflow)
+        self.assertIn("actions/setup-python@v5", tests_workflow)
+        self.assertIn("ruff check src tests", tests_workflow)
+        self.assertIn("ruff format --check src tests", tests_workflow)
+        self.assertIn('pytest -m "not integration"', tests_workflow)
+        self.assertIn('pytest -m "integration"', tests_workflow)
+        self.assertIn("services:", tests_workflow)
+        self.assertIn("postgres:16-alpine", tests_workflow)
+        self.assertIn("CHURN_TEST_POSTGRES_URL", tests_workflow)
+        self.assertIn("docker compose config --quiet", docker_workflow)
+        self.assertIn("docker build", docker_workflow)
+
+        for marker in ("unit:", "integration:", "postgres:"):
+            self.assertIn(marker, pyproject)
+        self.assertIn("CHURN_TEST_POSTGRES_URL", testing_docs)
 
 
 if __name__ == "__main__":
