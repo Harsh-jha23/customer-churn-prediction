@@ -2,10 +2,14 @@
 
 import logging
 import os
+import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import UUID
 
 import pandas as pd
 from fastapi import FastAPI, Request, Response, status
@@ -21,6 +25,8 @@ from .config import (
     ID_COLUMN,
     MODEL_PATH_ENV_VAR,
 )
+from .logging_config import configure_logging, log_event
+from .monitoring import MonitoringService
 from .predict import (
     CHURN_LABEL_COLUMN,
     CHURN_PREDICTION_COLUMN,
@@ -29,11 +35,12 @@ from .predict import (
     load_model,
     predict_churn,
 )
-from .storage import PredictionStore, PredictionStoreError
+from .storage import OutcomeLookupError, PredictionStore, PredictionStoreError
 
 logger = logging.getLogger(__name__)
 
 MAX_BATCH_SIZE = 1000
+PREDICTION_ENDPOINTS = frozenset({"/predict", "/predict/batch"})
 
 GenderValue = Literal["Female", "Male"]
 YesNoValue = Literal["Yes", "No"]
@@ -146,6 +153,45 @@ class ErrorResponse(BaseModel):
     errors: list[ValidationIssue] | None = None
 
 
+class OutcomeInput(BaseModel):
+    """Observed churn outcome matched to a stored prediction."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    customerID: str = Field(
+        min_length=1,
+        max_length=128,
+        description="Customer identifier from the original scoring request.",
+    )
+    actual_churn: bool = Field(strict=True, description="Observed churn label: true for churned.")
+    request_id: UUID | None = Field(
+        default=None,
+        description="Optional X-Request-ID/request UUID to disambiguate the prediction.",
+    )
+    observed_at: datetime | None = Field(
+        default=None,
+        description="Optional ISO-8601 time the outcome was observed (defaults to now UTC).",
+    )
+
+
+class OutcomeRequest(BaseModel):
+    """Request body for recording observed churn labels."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcomes: list[OutcomeInput] = Field(
+        min_length=1,
+        max_length=MAX_BATCH_SIZE,
+        description=f"One to {MAX_BATCH_SIZE} observed outcomes.",
+    )
+
+
+class OutcomeResponse(BaseModel):
+    """Confirmation of recorded outcome labels."""
+
+    recorded: int = Field(ge=1)
+
+
 class APIError(Exception):
     """Application error mapped to a structured JSON response."""
 
@@ -193,7 +239,14 @@ def _run_prediction(model: object, customers: pd.DataFrame) -> pd.DataFrame:
     try:
         return predict_churn(model, customers, threshold=DEFAULT_DECISION_THRESHOLD)
     except (PredictionError, TypeError, ValueError) as exc:
-        logger.exception("Churn prediction failed")
+        log_event(
+            logger,
+            logging.ERROR,
+            "prediction_inference_error",
+            "Churn prediction failed.",
+            error_type=type(exc).__name__,
+            exc_info=True,
+        )
         raise APIError(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             "prediction_failed",
@@ -203,6 +256,74 @@ def _run_prediction(model: object, customers: pd.DataFrame) -> pd.DataFrame:
 
 def _get_prediction_store(request: Request) -> PredictionStore | None:
     return getattr(request.app.state, "prediction_store", None)
+
+
+def _get_monitoring(request: Request) -> MonitoringService:
+    monitoring = getattr(request.app.state, "monitoring", None)
+    if monitoring is None:
+        monitoring = MonitoringService()
+        request.app.state.monitoring = monitoring
+    return monitoring
+
+
+def _resolve_request_id(header_value: str | None) -> str:
+    """Accept a valid client-supplied UUID or generate a new request ID."""
+    if isinstance(header_value, str) and header_value.strip():
+        try:
+            return str(UUID(header_value.strip()))
+        except ValueError:
+            pass
+    return str(uuid.uuid4())
+
+
+def _score_with_monitoring(
+    request: Request,
+    *,
+    frame: pd.DataFrame,
+    endpoint: str,
+    mode: str,
+) -> pd.DataFrame:
+    monitoring = _get_monitoring(request)
+    request_id = getattr(request.state, "request_id", None)
+    started = time.perf_counter()
+    try:
+        model = _get_loaded_model(request)
+        predictions = _run_prediction(model, frame)
+    except APIError as exc:
+        monitoring.record_error(endpoint=endpoint, error_type=exc.error)
+        log_event(
+            logger,
+            logging.WARNING,
+            "prediction_failed",
+            "Prediction request failed.",
+            request_id=request_id,
+            endpoint=endpoint,
+            mode=mode,
+            row_count=len(frame),
+            error_type=exc.error,
+        )
+        raise
+    latency_seconds = time.perf_counter() - started
+    monitoring.record_prediction(
+        endpoint=endpoint,
+        mode=mode,
+        row_count=len(frame),
+        latency_seconds=latency_seconds,
+        customers=frame,
+    )
+    log_event(
+        logger,
+        logging.INFO,
+        "prediction_completed",
+        "Scored customer records.",
+        request_id=request_id,
+        endpoint=endpoint,
+        mode=mode,
+        row_count=len(frame),
+        latency_ms=round(latency_seconds * 1000, 3),
+        status="ok",
+    )
+    return predictions
 
 
 def _persist_predictions(
@@ -216,8 +337,18 @@ def _persist_predictions(
 ) -> None:
     """Best-effort persistence; scoring stays available if the database is down."""
     store = _get_prediction_store(request)
+    monitoring = _get_monitoring(request)
+    request_id = getattr(request.state, "request_id", None)
     if store is None:
-        logger.warning("Prediction store unavailable; skipping persistence for %s.", endpoint)
+        log_event(
+            logger,
+            logging.WARNING,
+            "prediction_persistence_skipped",
+            "Prediction store unavailable; skipping persistence.",
+            request_id=request_id,
+            endpoint=endpoint,
+            reason="store_unavailable",
+        )
         return
     try:
         store.save_predictions(
@@ -228,9 +359,20 @@ def _persist_predictions(
             mode=mode,
             endpoint=endpoint,
             model_name=str(getattr(request.app.state, "model_path", "")),
+            request_id=request_id,
         )
-    except (PredictionStoreError, TypeError, ValueError):
-        logger.exception("Could not persist predictions for %s.", endpoint)
+    except (PredictionStoreError, TypeError, ValueError) as exc:
+        monitoring.record_error(endpoint=endpoint, error_type="persistence_error")
+        log_event(
+            logger,
+            logging.ERROR,
+            "prediction_persistence_failed",
+            "Could not persist predictions.",
+            request_id=request_id,
+            endpoint=endpoint,
+            error_type=type(exc).__name__,
+            exc_info=True,
+        )
 
 
 def _to_prediction_response(row: pd.Series) -> PredictionResponse:
@@ -256,7 +398,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
-        _request: Request, exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         issues = [
             {
@@ -266,6 +408,19 @@ def _register_exception_handlers(app: FastAPI) -> None:
             }
             for error in exc.errors()
         ]
+        endpoint = request.url.path
+        if endpoint in PREDICTION_ENDPOINTS:
+            _get_monitoring(request).record_error(endpoint=endpoint, error_type="validation_error")
+        log_event(
+            logger,
+            logging.WARNING,
+            "request_validation_failed",
+            "Request validation failed.",
+            request_id=getattr(request.state, "request_id", None),
+            endpoint=endpoint,
+            issue_count=len(issues),
+            error_type="validation_error",
+        )
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=_error_payload(
@@ -285,8 +440,20 @@ def _register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("Unhandled API error: %s", exc)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        endpoint = request.url.path
+        if endpoint in PREDICTION_ENDPOINTS:
+            _get_monitoring(request).record_error(endpoint=endpoint, error_type="unhandled_error")
+        log_event(
+            logger,
+            logging.ERROR,
+            "unhandled_api_error",
+            "Unhandled API error.",
+            request_id=getattr(request.state, "request_id", None),
+            endpoint=endpoint,
+            error_type=type(exc).__name__,
+            exc_info=True,
+        )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=_error_payload(
@@ -299,6 +466,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
 def create_app(
     model_path: str | Path | None = None,
     prediction_store: PredictionStore | None = None,
+    monitoring: MonitoringService | None = None,
 ) -> FastAPI:
     """Create the FastAPI application and configure model loading.
 
@@ -311,7 +479,13 @@ def create_app(
     is injected. If the database is unavailable, the API stays healthy and serves
     predictions without persisting history; persistence failures are logged and
     never discard a successful prediction response.
+
+    Prediction latency, error counters, structured logs, drift snapshots, and
+    outcome-based model performance are exposed through ``GET /metrics`` and
+    ``GET /monitoring/summary``. Outcome labels are accepted by
+    ``POST /monitoring/outcomes`` and persisted in the prediction database.
     """
+    configure_logging()
     configured_path = Path(
         model_path
         if model_path is not None
@@ -325,22 +499,66 @@ def create_app(
         app.state.model_error = None
         app.state.prediction_store = prediction_store
         app.state.prediction_store_error = None
+        monitoring_service = monitoring if monitoring is not None else MonitoringService()
+        app.state.monitoring = monitoring_service
         owns_store = False
         try:
             app.state.model = load_model(configured_path)
+            log_event(
+                logger,
+                logging.INFO,
+                "model_loaded",
+                "Loaded churn prediction model.",
+                model_path=str(configured_path),
+                model_type=_describe_model(app.state.model),
+            )
         except Exception as exc:  # noqa: BLE001 - keep health endpoint available on any load error
             app.state.model_error = str(exc)
-            logger.warning("Could not load churn model from %s: %s", configured_path, exc)
+            log_event(
+                logger,
+                logging.WARNING,
+                "model_load_failed",
+                "Could not load churn model.",
+                model_path=str(configured_path),
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
         if prediction_store is None:
             try:
                 app.state.prediction_store = PredictionStore()
                 owns_store = True
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "prediction_store_ready",
+                    "Prediction history database initialized.",
+                    backend=app.state.prediction_store.backend,
+                    database_url=app.state.prediction_store.display_url,
+                )
             except (PredictionStoreError, ValueError) as exc:
                 app.state.prediction_store_error = str(exc)
-                logger.warning("Prediction history database unavailable: %s", exc)
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "prediction_store_unavailable",
+                    "Prediction history database unavailable.",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+        if monitoring_service.store is None:
+            monitoring_service.attach_store(app.state.prediction_store)
+        log_event(
+            logger,
+            logging.INFO,
+            "api_started",
+            "Churn prediction API started.",
+            model_loaded=app.state.model is not None,
+            prediction_store_available=app.state.prediction_store is not None,
+        )
         try:
             yield
         finally:
+            log_event(logger, logging.INFO, "api_stopped", "Churn prediction API stopped.")
             app.state.model = None
             if owns_store and app.state.prediction_store is not None:
                 app.state.prediction_store.close()
@@ -357,6 +575,42 @@ def create_app(
         lifespan=lifespan,
     )
     _register_exception_handlers(app)
+
+    @app.middleware("http")
+    async def observability_middleware(request: Request, call_next):
+        request_id = _resolve_request_id(request.headers.get("X-Request-ID"))
+        request.state.request_id = request_id
+        started = time.perf_counter()
+        status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            duration_seconds = time.perf_counter() - started
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", None) or "unmatched"
+            monitoring_service = getattr(request.app.state, "monitoring", None)
+            if monitoring_service is not None:
+                monitoring_service.record_http_request(
+                    method=request.method,
+                    path=route_path,
+                    status=status_code,
+                    duration_seconds=duration_seconds,
+                )
+            log_event(
+                logger,
+                logging.INFO if status_code < 400 else logging.WARNING,
+                "http_request",
+                "HTTP request completed.",
+                request_id=request_id,
+                method=request.method,
+                path=request.url.path,
+                route=route_path,
+                status=status_code,
+                duration_ms=round(duration_seconds * 1000, 3),
+            )
 
     @app.get(
         "/health",
@@ -378,6 +632,119 @@ def create_app(
             decision_threshold=DEFAULT_DECISION_THRESHOLD,
         )
 
+    @app.get(
+        "/metrics",
+        summary="Prometheus metrics for latency, errors, drift, and performance",
+        response_class=Response,
+        responses={200: {"content": {"text/plain": {}}}},
+    )
+    def prometheus_metrics(request: Request) -> Response:
+        monitoring_service = _get_monitoring(request)
+        return Response(
+            content=monitoring_service.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @app.get(
+        "/monitoring/summary",
+        summary="JSON monitoring snapshot for latency, errors, drift, and performance",
+    )
+    def monitoring_summary(request: Request) -> dict[str, object]:
+        return _get_monitoring(request).summary()
+
+    @app.post(
+        "/monitoring/outcomes",
+        response_model=OutcomeResponse,
+        status_code=status.HTTP_201_CREATED,
+        summary="Record observed churn outcomes for model performance monitoring",
+        responses={
+            404: {"model": ErrorResponse, "description": "Prediction not found."},
+            422: {"model": ErrorResponse, "description": "Invalid outcome payload."},
+            503: {"model": ErrorResponse, "description": "Prediction store unavailable."},
+        },
+    )
+    def record_outcomes(payload: OutcomeRequest, request: Request) -> OutcomeResponse:
+        endpoint = "/monitoring/outcomes"
+        store = _get_prediction_store(request)
+        monitoring_service = _get_monitoring(request)
+        request_id = getattr(request.state, "request_id", None)
+        if store is None:
+            log_event(
+                logger,
+                logging.WARNING,
+                "outcome_recording_failed",
+                "Prediction store unavailable; outcomes were not recorded.",
+                request_id=request_id,
+                endpoint=endpoint,
+                error_type="prediction_store_unavailable",
+            )
+            raise APIError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "prediction_store_unavailable",
+                "Prediction store is unavailable; outcomes cannot be recorded.",
+            )
+        try:
+            saved = store.record_outcomes([outcome.model_dump() for outcome in payload.outcomes])
+        except OutcomeLookupError as exc:
+            log_event(
+                logger,
+                logging.WARNING,
+                "outcome_match_failed",
+                "Observed outcomes did not match stored predictions.",
+                request_id=request_id,
+                endpoint=endpoint,
+                error_type="prediction_not_found",
+                outcome_count=len(payload.outcomes),
+            )
+            raise APIError(
+                status.HTTP_404_NOT_FOUND,
+                "prediction_not_found",
+                str(exc),
+            ) from exc
+        except (TypeError, ValueError) as exc:
+            log_event(
+                logger,
+                logging.WARNING,
+                "outcome_validation_failed",
+                "Observed outcomes failed validation.",
+                request_id=request_id,
+                endpoint=endpoint,
+                error_type="validation_error",
+                exc_info=True,
+            )
+            raise APIError(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "validation_error",
+                "Outcome validation failed.",
+            ) from exc
+        except PredictionStoreError as exc:
+            log_event(
+                logger,
+                logging.ERROR,
+                "outcome_recording_failed",
+                "Could not record prediction outcomes.",
+                request_id=request_id,
+                endpoint=endpoint,
+                error_type="outcome_recording_failed",
+                exc_info=True,
+            )
+            raise APIError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "outcome_recording_failed",
+                "The prediction database is unavailable; outcomes were not recorded.",
+            ) from exc
+        monitoring_service.record_outcomes(len(saved))
+        log_event(
+            logger,
+            logging.INFO,
+            "outcomes_recorded",
+            "Recorded observed churn outcomes.",
+            request_id=request_id,
+            endpoint=endpoint,
+            outcome_count=len(saved),
+        )
+        return OutcomeResponse(recorded=len(saved))
+
     prediction_responses = {
         422: {"model": ErrorResponse, "description": "Invalid request payload."},
         500: {"model": ErrorResponse, "description": "Model prediction failed."},
@@ -391,9 +758,13 @@ def create_app(
         responses=prediction_responses,
     )
     def predict_single(customer: CustomerFeatures, request: Request) -> PredictionResponse:
-        model = _get_loaded_model(request)
         frame = pd.DataFrame([customer.model_dump()])
-        predictions = _run_prediction(model, frame)
+        predictions = _score_with_monitoring(
+            request,
+            frame=frame,
+            endpoint="/predict",
+            mode="single",
+        )
         _persist_predictions(
             request,
             predictions,
@@ -411,9 +782,13 @@ def create_app(
         responses=prediction_responses,
     )
     def predict_batch(payload: BatchPredictionRequest, request: Request) -> BatchPredictionResponse:
-        model = _get_loaded_model(request)
         frame = pd.DataFrame([customer.model_dump() for customer in payload.customers])
-        predictions = _run_prediction(model, frame)
+        predictions = _score_with_monitoring(
+            request,
+            frame=frame,
+            endpoint="/predict/batch",
+            mode="batch",
+        )
         _persist_predictions(
             request,
             predictions,

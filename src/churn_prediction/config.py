@@ -51,6 +51,18 @@ DEFAULT_DECISION_THRESHOLD = 0.5
 DATABASE_URL_ENV_VAR = "DATABASE_URL"
 DEFAULT_DATABASE_URL = "postgresql+psycopg://churn:churn@localhost:5432/churn_prediction"
 
+# Structured logging and production monitoring
+LOG_LEVEL_ENV_VAR = "LOG_LEVEL"
+DEFAULT_LOG_LEVEL = "INFO"
+LOG_FORMAT_ENV_VAR = "LOG_FORMAT"
+DEFAULT_LOG_FORMAT = "json"
+REFERENCE_PROFILE_PATH_ENV_VAR = "CHURN_REFERENCE_PROFILE_PATH"
+DEFAULT_REFERENCE_PROFILE_PATH = PROJECT_ROOT / "monitoring" / "reference_profile.json"
+MONITORING_WINDOW_SIZE_ENV_VAR = "CHURN_MONITORING_WINDOW_SIZE"
+DEFAULT_MONITORING_WINDOW_SIZE = 500
+DRIFT_WARNING_THRESHOLD = 0.1
+DRIFT_CRITICAL_THRESHOLD = 0.25
+
 
 def ensure_project_dirs() -> None:
     """Create the data and model directories if they do not exist."""

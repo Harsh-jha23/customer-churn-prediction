@@ -37,10 +37,15 @@ services:
     environment:
       DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-churn}:${POSTGRES_PASSWORD:-churn}@postgres:5432/${POSTGRES_DB:-churn_prediction}"
       CHURN_MODEL_PATH: /app/models/churn_model.joblib
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      LOG_FORMAT: "${LOG_FORMAT:-json}"
+      CHURN_REFERENCE_PROFILE_PATH: /app/monitoring/reference_profile.json
+      CHURN_MONITORING_WINDOW_SIZE: "${CHURN_MONITORING_WINDOW_SIZE:-500}"
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:
       - ./models:/app/models:ro
+      - ./monitoring:/app/monitoring:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -70,6 +75,8 @@ services:
     environment:
       DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-churn}:${POSTGRES_PASSWORD:-churn}@postgres:5432/${POSTGRES_DB:-churn_prediction}"
       CHURN_MODEL_PATH: /app/models/churn_model.joblib
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      LOG_FORMAT: "${LOG_FORMAT:-json}"
     ports:
       - "${DASHBOARD_PORT:-8501}:8501"
     volumes:

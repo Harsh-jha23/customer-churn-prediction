@@ -41,6 +41,7 @@ mlflow.db
 mlflow.db-*
 mlartifacts
 mlruns
+monitoring/reference_profile.json
 notebooks
 .ipynb_checkpoints
 

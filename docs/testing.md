@@ -6,10 +6,10 @@ The project uses `pytest` for both classic regression tests and new pytest-nativ
 
 | Path | Purpose |
 | --- | --- |
-| `tests/unit/` | Fast pytest-native unit tests for storage helpers, URL/DDL configuration, inference, features, evaluation helpers, and API schemas |
-| `tests/integration/` | End-to-end tests for FastAPI + SQLite persistence, dashboard scoring/storage flows, live Uvicorn and Streamlit startup, and optional live PostgreSQL persistence |
+| `tests/unit/` | Fast pytest-native unit tests for storage helpers, URL/DDL configuration, inference, features, evaluation helpers, API schemas, structured logging, and monitoring (metrics registry, drift/PSI, performance summaries, CLI) |
+| `tests/integration/` | End-to-end tests for FastAPI + SQLite persistence, API monitoring endpoints and outcome feedback, dashboard scoring/storage flows, live Uvicorn and Streamlit startup, and optional live PostgreSQL persistence |
 | `tests/test_*.py` | Existing module-level regression tests covering data, EDA, features, training, SHAP, MLflow, inference, API, dashboard, storage, and project structure |
-| `tests/conftest.py` | Shared fixtures: a temporary fitted pipeline/artifact and an isolated SQLite `PredictionStore` |
+| `tests/conftest.py` | Shared fixtures: a temporary fitted pipeline/artifact, a reference drift profile, and an isolated SQLite `PredictionStore` |
 | `tests/helpers.py` | Synthetic Telco customer payload and frame factories |
 
 ### Markers
@@ -41,6 +41,10 @@ Focused runs:
 # New pytest unit tests only
 .\.venv\Scripts\python.exe -m pytest tests\unit -q
 
+# Monitoring and logging unit + integration tests
+.\.venv\Scripts\python.exe -m pytest tests\unit\test_monitoring_unit.py tests\unit\test_logging_unit.py `
+    tests\integration\test_monitoring_integration.py -ra
+
 # Existing suite plus unit tests (excludes integration markers)
 .\.venv\Scripts\python.exe -m pytest -m "not integration" -q
 
@@ -57,7 +61,7 @@ Lint and formatting checks:
 
 ### PostgreSQL integration tests
 
-`tests/integration/test_postgres_integration.py` verifies real PostgreSQL table creation, JSONB/UUID persistence, request/history round trips, cascade deletion, and API persistence. The tests clear the `prediction_requests` and `prediction_history` tables, so always point them at a dedicated test database — never a production or shared development database.
+`tests/integration/test_postgres_integration.py` verifies real PostgreSQL table creation (including `prediction_outcomes`), JSONB/UUID persistence, request/history/outcome round trips, outcome matching and upserts, recent-feature loading, cascade deletion, and API persistence/outcome feedback. The tests clear the `prediction_outcomes`, `prediction_history`, and `prediction_requests` tables, so always point them at a dedicated test database — never a production or shared development database.
 
 Start a disposable PostgreSQL database (for example with the repository's Compose service) and set `CHURN_TEST_POSTGRES_URL`:
 
@@ -85,12 +89,12 @@ Both workflows trigger on every `push`, every `pull_request`, and manual `workfl
 
 - **Lint and format** — installs Ruff and runs `ruff check src tests` plus `ruff format --check src tests`.
 - **Unit tests** — installs `requirements.txt` on Python 3.12 and runs `pytest -m "not integration" -ra`, covering the existing regression suite and the new pytest unit suite.
-- **Integration tests** — starts a PostgreSQL 16 service container, sets `CHURN_TEST_POSTGRES_URL` to a dedicated `churn_test` database, and runs `pytest -m "integration" -ra`. This includes real PostgreSQL persistence, API + SQLite flows, and live Uvicorn/Streamlit server startup tests.
+- **Integration tests** — starts a PostgreSQL 16 service container, sets `CHURN_TEST_POSTGRES_URL` to a dedicated `churn_test` database, and runs `pytest -m "integration" -ra`. This includes real PostgreSQL persistence/outcomes, API + SQLite monitoring flows, and live Uvicorn/Streamlit server startup tests.
 
 ### `.github/workflows/docker.yml`
 
 - Validates `compose.yaml` with `docker compose config --quiet`.
 - Builds the shared FastAPI/Streamlit runtime image from `Dockerfile`.
-- Imports `churn_prediction.api`, `churn_prediction.dashboard`, and `churn_prediction.storage` inside the built image as a startup smoke check.
+- Imports `churn_prediction.api`, `churn_prediction.dashboard`, `churn_prediction.logging_config`, `churn_prediction.monitoring`, and `churn_prediction.storage` inside the built image as a startup smoke check.
 
-Datasets, trained model artifacts, `.env` files, and MLflow stores are not committed or baked into CI images; tests use synthetic customers and temporary models/databases.
+Datasets, trained model artifacts, generated drift reference profiles, `.env` files, and MLflow stores are not committed or baked into CI images; tests use synthetic customers, in-memory reference profiles, and temporary models/databases. Monitoring details are in [`docs/monitoring.md`](monitoring.md).

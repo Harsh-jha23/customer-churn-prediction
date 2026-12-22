@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from churn_prediction.api import create_app
 from churn_prediction.storage import (
     PredictionHistory,
+    PredictionOutcome,
     PredictionRequest,
     PredictionStore,
     classify_risk,
@@ -48,7 +49,11 @@ def test_postgres_prepare_and_store_round_trip() -> None:
         assert store.backend == "postgresql"
         store.clear_history()
         inspector = inspect(store.engine)
-        assert {"prediction_requests", "prediction_history"} <= set(inspector.get_table_names())
+        assert {
+            "prediction_requests",
+            "prediction_history",
+            "prediction_outcomes",
+        } <= set(inspector.get_table_names())
 
         saved = store.save_predictions(
             predictions,
@@ -95,6 +100,87 @@ def test_postgres_prepare_and_store_round_trip() -> None:
             store.close()
 
 
+def test_postgres_outcomes_recent_features_and_cascade_round_trip() -> None:
+    customers = make_customer_frame(n_rows=2)
+    predictions = pd.DataFrame(
+        {
+            "customerID": customers["customerID"],
+            "churn_probability": [0.2, 0.85],
+            "churn_label": ["No", "Yes"],
+        }
+    )
+    request_id = uuid.uuid4()
+    store = PredictionStore(POSTGRES_URL)
+    try:
+        store.clear_history()
+        saved = store.save_predictions(
+            predictions,
+            source="pytest",
+            customer_details=customers,
+            mode="batch",
+            endpoint="/predict/batch",
+            model_name="models/churn_model.joblib",
+            request_id=request_id,
+            timestamp="2026-02-01T00:00:00Z",
+        )
+        first_id = customers["customerID"].iloc[0]
+        second_id = customers["customerID"].iloc[1]
+        recorded = store.record_outcomes(
+            [
+                {
+                    "customerID": first_id,
+                    "actual_churn": True,
+                    "request_id": saved.request_id,
+                    "observed_at": "2026-02-03T00:00:00Z",
+                },
+                {
+                    "customerID": second_id,
+                    "actual_churn": False,
+                    "observed_at": "2026-02-04T00:00:00Z",
+                },
+            ]
+        )
+        assert recorded["customerID"].tolist() == [first_id, second_id]
+        assert recorded["actual_churn"].tolist() == [True, False]
+        assert recorded["model_name"].tolist() == ["models/churn_model.joblib"] * 2
+        assert recorded["request_id"].tolist() == [saved.request_id] * 2
+
+        updated = store.record_outcomes(
+            [
+                {
+                    "customerID": first_id,
+                    "actual_churn": False,
+                    "request_id": saved.request_id,
+                    "observed_at": "2026-02-05T00:00:00Z",
+                }
+            ]
+        )
+        assert len(updated) == 1
+        outcomes = store.load_outcomes()
+        assert len(outcomes) == 2
+        assert bool(outcomes.set_index("customerID").loc[first_id, "actual_churn"]) is False
+        recent = store.load_recent_features(limit=10)
+        assert len(recent) == 2
+        assert "tenure" in recent.columns
+        assert recent["tenure"].tolist() == customers["tenure"].tolist()
+
+        with Session(store.engine) as session:
+            stored_outcomes = session.scalars(select(PredictionOutcome)).all()
+            assert len(stored_outcomes) == 2
+            assert stored_outcomes[0].request_id == request_id
+            session.execute(
+                delete(PredictionRequest).where(PredictionRequest.request_id == request_id)
+            )
+            session.commit()
+            assert session.scalars(select(PredictionOutcome)).all() == []
+            assert session.scalars(select(PredictionHistory)).all() == []
+    finally:
+        try:
+            store.clear_history()
+        finally:
+            store.close()
+
+
 def test_postgres_api_scoring_persists_requests_and_history(
     fitted_model_path,
 ) -> None:
@@ -111,10 +197,23 @@ def test_postgres_api_scoring_persists_requests_and_history(
             health = client.get("/health")
             single = client.post("/predict", json=payload)
             batch_response = client.post("/predict/batch", json={"customers": batch})
+            outcome_response = client.post(
+                "/monitoring/outcomes",
+                json={"outcomes": [{"customerID": "PG-001", "actual_churn": True}]},
+            )
+            monitoring_summary = client.get("/monitoring/summary")
 
         assert health.status_code == 200
         assert single.status_code == 200
         assert batch_response.status_code == 200
+        assert outcome_response.status_code == 201
+        assert outcome_response.json() == {"recorded": 1}
+        assert monitoring_summary.status_code == 200
+        performance = monitoring_summary.json()["model_performance"]
+        assert performance["status"] == "ok"
+        assert performance["labeled_count"] == 1
+        assert performance["actual_positive_rate"] == 1.0
+        assert len(store.load_outcomes()) == 1
 
         history = store.load_history()
         requests = store.load_requests()

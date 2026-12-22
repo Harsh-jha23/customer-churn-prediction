@@ -11,6 +11,8 @@ from churn_prediction.api import (
     MAX_BATCH_SIZE,
     BatchPredictionRequest,
     CustomerFeatures,
+    OutcomeInput,
+    OutcomeRequest,
     _describe_model,
     _error_payload,
     _to_prediction_response,
@@ -111,3 +113,60 @@ def test_to_prediction_response_handles_optional_customer_id_and_probability() -
     assert response.churn_prediction is True
     assert response.churn_label == "Yes"
     assert response.decision_threshold == 0.5
+
+
+def test_outcome_request_accepts_optional_request_id_and_timestamp() -> None:
+    request = OutcomeRequest.model_validate(
+        {
+            "outcomes": [
+                {
+                    "customerID": "  A-001  ",
+                    "actual_churn": True,
+                    "request_id": "11111111-1111-4111-8111-111111111111",
+                    "observed_at": "2026-01-02T03:04:05Z",
+                }
+            ]
+        }
+    )
+
+    outcome = request.outcomes[0]
+    assert outcome.customerID == "A-001"
+    assert outcome.actual_churn is True
+    assert str(outcome.request_id) == "11111111-1111-4111-8111-111111111111"
+    assert outcome.observed_at is not None
+    assert outcome.observed_at.utcoffset() is not None
+
+
+def test_outcome_input_requires_boolean_label_and_non_empty_customer() -> None:
+    assert OutcomeInput.model_validate({"customerID": "A", "actual_churn": False}) is not None
+    for invalid in ("true", 1, "yes", None):
+        with pytest.raises(ValidationError):
+            OutcomeInput.model_validate({"customerID": "A", "actual_churn": invalid})
+    for customer_id in ("", "   ", "x" * 129):
+        with pytest.raises(ValidationError):
+            OutcomeInput.model_validate({"customerID": customer_id, "actual_churn": True})
+
+
+def test_outcome_request_rejects_empty_extras_and_bad_values() -> None:
+    with pytest.raises(ValidationError):
+        OutcomeRequest.model_validate({"outcomes": []})
+    with pytest.raises(ValidationError):
+        OutcomeRequest.model_validate(
+            {
+                "outcomes": [
+                    {
+                        "customerID": "A",
+                        "actual_churn": True,
+                        "unexpected": "value",
+                    }
+                ]
+            }
+        )
+    with pytest.raises(ValidationError):
+        OutcomeInput.model_validate(
+            {
+                "customerID": "A",
+                "actual_churn": True,
+                "request_id": "not-a-uuid",
+            }
+        )

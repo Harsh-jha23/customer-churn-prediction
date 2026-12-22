@@ -44,7 +44,9 @@ class TestProjectStructure(unittest.TestCase):
             "docs/dashboard.md",
             "docs/database.md",
             "docs/docker.md",
+            "docs/monitoring.md",
             "docs/testing.md",
+            "monitoring/README.md",
             "Dockerfile",
             ".dockerignore",
             "compose.yaml",
@@ -71,6 +73,30 @@ class TestProjectStructure(unittest.TestCase):
         self.assertEqual(config.DEFAULT_DECISION_THRESHOLD, 0.5)
         self.assertEqual(config.DATABASE_URL_ENV_VAR, "DATABASE_URL")
         self.assertTrue(config.DEFAULT_DATABASE_URL.startswith("postgresql+psycopg://"))
+        self.assertEqual(config.LOG_LEVEL_ENV_VAR, "LOG_LEVEL")
+        self.assertEqual(config.DEFAULT_LOG_LEVEL, "INFO")
+        self.assertEqual(config.LOG_FORMAT_ENV_VAR, "LOG_FORMAT")
+        self.assertEqual(config.DEFAULT_LOG_FORMAT, "json")
+        self.assertEqual(config.REFERENCE_PROFILE_PATH_ENV_VAR, "CHURN_REFERENCE_PROFILE_PATH")
+        self.assertEqual(
+            config.DEFAULT_REFERENCE_PROFILE_PATH,
+            PROJECT_ROOT / "monitoring" / "reference_profile.json",
+        )
+        self.assertEqual(config.MONITORING_WINDOW_SIZE_ENV_VAR, "CHURN_MONITORING_WINDOW_SIZE")
+        self.assertEqual(config.DEFAULT_MONITORING_WINDOW_SIZE, 500)
+        self.assertLess(config.DRIFT_WARNING_THRESHOLD, config.DRIFT_CRITICAL_THRESHOLD)
+
+    def test_monitoring_modules_and_tests_exist(self) -> None:
+        relative_files = [
+            "src/churn_prediction/logging_config.py",
+            "src/churn_prediction/monitoring.py",
+            "tests/unit/test_logging_unit.py",
+            "tests/unit/test_monitoring_unit.py",
+            "tests/integration/test_monitoring_integration.py",
+        ]
+        for relative_file in relative_files:
+            with self.subTest(relative_file=relative_file):
+                self.assertTrue((PROJECT_ROOT / relative_file).is_file())
 
     def test_dashboard_files_exist(self) -> None:
         relative_files = [
@@ -102,9 +128,22 @@ class TestProjectStructure(unittest.TestCase):
         self.assertIn("condition: service_healthy", compose)
         self.assertIn("postgresql+psycopg://", compose)
         self.assertIn("./models:/app/models:ro", compose)
+        self.assertIn("./monitoring:/app/monitoring:ro", compose)
         self.assertIn("./data:/app/data:ro", compose)
+        self.assertIn("LOG_LEVEL", compose)
+        self.assertIn("LOG_FORMAT", compose)
+        self.assertIn("CHURN_REFERENCE_PROFILE_PATH", compose)
+        self.assertIn("CHURN_MONITORING_WINDOW_SIZE", compose)
         self.assertIn("churn_postgres_data", compose)
         self.assertIn("_stcore/health", compose)
+        env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+        for variable in (
+            "LOG_LEVEL=INFO",
+            "LOG_FORMAT=json",
+            "CHURN_REFERENCE_PROFILE_PATH=monitoring/reference_profile.json",
+            "CHURN_MONITORING_WINDOW_SIZE=500",
+        ):
+            self.assertIn(variable, env_example)
 
         ignore_patterns = {line.strip() for line in dockerignore.splitlines() if line.strip()}
         for pattern in (".env", ".env.*", ".venv", "data", "models", "mlflow.db"):
@@ -141,10 +180,13 @@ class TestProjectStructure(unittest.TestCase):
         self.assertIn("CHURN_TEST_POSTGRES_URL", tests_workflow)
         self.assertIn("docker compose config --quiet", docker_workflow)
         self.assertIn("docker build", docker_workflow)
+        self.assertIn("churn_prediction.monitoring", docker_workflow)
+        self.assertIn("churn_prediction.logging_config", docker_workflow)
 
         for marker in ("unit:", "integration:", "postgres:"):
             self.assertIn(marker, pyproject)
         self.assertIn("CHURN_TEST_POSTGRES_URL", testing_docs)
+        self.assertIn("docs/monitoring.md", testing_docs)
 
 
 if __name__ == "__main__":

@@ -107,8 +107,24 @@ def test_uvicorn_server_serves_health_prediction_and_persistence(
             body = json.loads(response.read())
         assert body["customerID"] == "LIVE-001"
         assert 0.0 <= body["churn_probability"] <= 1.0
+
+        summary = json.loads(_wait_for_http(f"http://127.0.0.1:{port}/monitoring/summary", process))
+        assert summary["traffic"]["prediction_requests"] == 1.0
+        assert summary["traffic"]["scored_rows"] == 1.0
+        assert summary["latency"]["count"] == 1
+        assert summary["errors"]["total"] == 0.0
+        assert summary["model_performance"]["status"] == "insufficient_data"
+
+        metrics = _wait_for_http(f"http://127.0.0.1:{port}/metrics", process).decode("utf-8")
+        assert 'churn_prediction_requests_total{endpoint="/predict",mode="single"} 1.0' in metrics
+        assert "churn_prediction_latency_seconds_bucket" in metrics
+        assert "churn_http_requests_total" in metrics
     finally:
         _stop_process(process)
+        logs = process.stdout.read() if process.stdout is not None else ""
+
+    assert '"event":"prediction_completed"' in logs
+    assert '"event":"http_request"' in logs
 
     store = PredictionStore(database_url)
     try:

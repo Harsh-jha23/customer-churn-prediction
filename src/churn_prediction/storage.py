@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -78,6 +78,19 @@ REQUEST_COLUMNS = (
     "record_count",
     "request_payload",
 )
+OUTCOME_COLUMNS = (
+    "outcome_id",
+    "history_id",
+    "request_id",
+    "customerID",
+    "model_name",
+    "predicted_probability",
+    "predicted_churn",
+    "decision_threshold",
+    "actual_churn",
+    "predicted_at",
+    "observed_at",
+)
 DETAIL_COLUMNS = {
     "Contract": "contract",
     "tenure": "tenure",
@@ -90,6 +103,10 @@ BIGINT_PK = BigInteger().with_variant(Integer, "sqlite")
 
 class PredictionStoreError(RuntimeError):
     """Raised when prediction requests or history cannot be stored or loaded."""
+
+
+class OutcomeLookupError(PredictionStoreError):
+    """Raised when an outcome label cannot be matched to a stored prediction."""
 
 
 class Base(DeclarativeBase):
@@ -143,6 +160,37 @@ class PredictionHistory(Base):
     monthly_charges: Mapped[float | None] = mapped_column(Float, nullable=True)
     total_charges: Mapped[float | None] = mapped_column(Float, nullable=True)
     customer_features: Mapped[Any] = mapped_column(JSON_TYPE, nullable=False, default=dict)
+
+
+class PredictionOutcome(Base):
+    """Observed actual churn outcome matched to a stored prediction row."""
+
+    __tablename__ = "prediction_outcomes"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True, autoincrement=True)
+    history_id: Mapped[int] = mapped_column(
+        BIGINT_PK,
+        ForeignKey("prediction_history.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    request_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("prediction_requests.request_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    customer_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    predicted_probability: Mapped[float] = mapped_column(Float, nullable=False)
+    predicted_churn: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    decision_threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    actual_churn: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    predicted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
 
 
 @dataclass(frozen=True)
@@ -647,10 +695,223 @@ class PredictionStore:
         requests["mode"] = requests["mode"].astype("string")
         return requests
 
-    def clear_history(self) -> int:
-        """Delete all customer history rows and their parent request records."""
+    def load_recent_features(self, limit: int = 500) -> pd.DataFrame:
+        """Load the most recent stored customer feature rows for drift checks."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer.")
         try:
             with Session(self.engine) as session:
+                rows = session.scalars(
+                    select(PredictionHistory)
+                    .order_by(PredictionHistory.created_at.desc(), PredictionHistory.id.desc())
+                    .limit(limit)
+                ).all()
+        except SQLAlchemyError as exc:
+            logger.exception("Could not load recent customer features.")
+            raise PredictionStoreError(
+                "Could not load recent customer features from the prediction database."
+            ) from exc
+        records = [
+            row.customer_features
+            for row in reversed(rows)
+            if isinstance(row.customer_features, Mapping)
+        ]
+        if not records:
+            return pd.DataFrame(columns=list(FEATURE_COLUMNS))
+        return pd.DataFrame(records).reindex(columns=list(FEATURE_COLUMNS))
+
+    def record_outcomes(self, outcomes: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
+        """Match observed churn labels to stored predictions and persist them.
+
+        Each outcome must provide ``customerID`` and ``actual_churn`` and may
+        provide ``request_id`` to disambiguate a specific scoring request and an
+        ``observed_at`` timestamp. Without ``request_id`` the latest stored
+        prediction for that ``customerID`` is used. Re-recording an outcome for
+        the same prediction row updates its label rather than duplicating it.
+        """
+        if isinstance(outcomes, (str, bytes)) or not isinstance(outcomes, Sequence):
+            raise TypeError("outcomes must be a sequence of mappings.")
+        if not outcomes:
+            raise ValueError("outcomes must contain at least one item.")
+        default_observed_at = datetime.now(UTC)
+        normalized: list[dict[str, Any]] = []
+        allowed_keys = {"customerID", "actual_churn", "request_id", "observed_at"}
+        for index, item in enumerate(outcomes):
+            if not isinstance(item, Mapping):
+                raise TypeError(f"outcomes[{index}] must be a mapping.")
+            unexpected = sorted(set(item) - allowed_keys)
+            if unexpected:
+                raise ValueError(f"outcomes[{index}] has unexpected fields: {unexpected}.")
+            customer_id = item.get("customerID")
+            if not isinstance(customer_id, str) or not customer_id.strip():
+                raise ValueError(f"outcomes[{index}].customerID must be a non-empty string.")
+            actual_churn = item.get("actual_churn")
+            if not isinstance(actual_churn, (bool, np.bool_)):
+                raise TypeError(f"outcomes[{index}].actual_churn must be a boolean.")
+            raw_request_id = item.get("request_id")
+            request_uuid = _normalize_uuid(raw_request_id) if raw_request_id is not None else None
+            raw_observed_at = item.get("observed_at")
+            observed_at = (
+                default_observed_at
+                if raw_observed_at is None
+                else _normalize_timestamp(raw_observed_at)
+            )
+            normalized.append(
+                {
+                    "customerID": customer_id.strip(),
+                    "actual_churn": bool(actual_churn),
+                    "request_id": request_uuid,
+                    "observed_at": observed_at,
+                }
+            )
+
+        try:
+            with Session(self.engine) as session:
+                missing: list[str] = []
+                matched: dict[int, tuple[dict[str, Any], PredictionHistory]] = {}
+                for entry in normalized:
+                    statement = select(PredictionHistory).where(
+                        PredictionHistory.customer_id == entry["customerID"]
+                    )
+                    if entry["request_id"] is not None:
+                        statement = statement.where(
+                            PredictionHistory.request_id == entry["request_id"]
+                        )
+                    statement = statement.order_by(
+                        PredictionHistory.created_at.desc(), PredictionHistory.id.desc()
+                    ).limit(1)
+                    history = session.scalars(statement).first()
+                    if history is None:
+                        reference = (
+                            f" request {entry['request_id']}"
+                            if entry["request_id"] is not None
+                            else " (latest prediction)"
+                        )
+                        missing.append(f"{entry['customerID']}{reference}")
+                    else:
+                        matched[history.id] = (entry, history)
+                if missing:
+                    preview = ", ".join(missing[:5])
+                    suffix = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+                    raise OutcomeLookupError(f"No stored prediction found for: {preview}{suffix}.")
+
+                request_ids = {history.request_id for _, history in matched.values()}
+                model_names = {
+                    request_id: request.model_name
+                    for request_id in request_ids
+                    if (request := session.get(PredictionRequest, request_id)) is not None
+                }
+                existing_rows = session.scalars(
+                    select(PredictionOutcome).where(
+                        PredictionOutcome.history_id.in_(list(matched.keys()))
+                    )
+                ).all()
+                existing_by_history = {row.history_id: row for row in existing_rows}
+                outcome_rows: dict[int, PredictionOutcome] = {}
+                for history_id, (entry, history) in matched.items():
+                    outcome = existing_by_history.get(history_id)
+                    if outcome is None:
+                        outcome = PredictionOutcome(
+                            history_id=history.id,
+                            request_id=history.request_id,
+                            customer_id=history.customer_id,
+                            model_name=model_names.get(history.request_id),
+                            predicted_probability=float(history.churn_probability),
+                            predicted_churn=bool(history.churn_prediction),
+                            decision_threshold=float(history.decision_threshold),
+                            actual_churn=bool(entry["actual_churn"]),
+                            predicted_at=history.created_at,
+                            observed_at=entry["observed_at"],
+                        )
+                        session.add(outcome)
+                    else:
+                        outcome.actual_churn = bool(entry["actual_churn"])
+                        outcome.observed_at = entry["observed_at"]
+                    outcome_rows[history_id] = outcome
+                session.commit()
+
+                data = []
+                for history_id, (entry, history) in matched.items():
+                    outcome = outcome_rows[history_id]
+                    data.append(
+                        {
+                            "outcome_id": outcome.id,
+                            "history_id": history_id,
+                            "request_id": str(history.request_id),
+                            "customerID": history.customer_id,
+                            "model_name": model_names.get(history.request_id),
+                            "predicted_probability": float(history.churn_probability),
+                            "predicted_churn": bool(history.churn_prediction),
+                            "decision_threshold": float(history.decision_threshold),
+                            "actual_churn": bool(entry["actual_churn"]),
+                            "predicted_at": history.created_at,
+                            "observed_at": entry["observed_at"],
+                        }
+                    )
+        except OutcomeLookupError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception("Could not record prediction outcomes.")
+            raise PredictionStoreError(
+                "Could not record prediction outcomes in the prediction database."
+            ) from exc
+        saved = pd.DataFrame(data, columns=list(OUTCOME_COLUMNS))
+        for column in ("predicted_at", "observed_at"):
+            saved[column] = pd.to_datetime(saved[column], utc=True, errors="coerce")
+        return saved
+
+    def load_outcomes(self) -> pd.DataFrame:
+        """Load persisted prediction outcomes for model performance monitoring."""
+        try:
+            with Session(self.engine) as session:
+                rows = session.scalars(
+                    select(PredictionOutcome).order_by(
+                        PredictionOutcome.observed_at.asc(), PredictionOutcome.id.asc()
+                    )
+                ).all()
+        except SQLAlchemyError as exc:
+            logger.exception("Could not load prediction outcomes.")
+            raise PredictionStoreError(
+                "Could not load prediction outcomes from the prediction database."
+            ) from exc
+        if not rows:
+            return pd.DataFrame(columns=list(OUTCOME_COLUMNS))
+        data = [
+            {
+                "outcome_id": row.id,
+                "history_id": row.history_id,
+                "request_id": str(row.request_id),
+                "customerID": row.customer_id,
+                "model_name": row.model_name,
+                "predicted_probability": row.predicted_probability,
+                "predicted_churn": row.predicted_churn,
+                "decision_threshold": row.decision_threshold,
+                "actual_churn": row.actual_churn,
+                "predicted_at": row.predicted_at,
+                "observed_at": row.observed_at,
+            }
+            for row in rows
+        ]
+        outcomes = pd.DataFrame(data).loc[:, list(OUTCOME_COLUMNS)]
+        for column in ("predicted_at", "observed_at"):
+            outcomes[column] = pd.to_datetime(outcomes[column], utc=True, errors="coerce")
+        outcomes["predicted_probability"] = pd.to_numeric(
+            outcomes["predicted_probability"], errors="coerce"
+        )
+        outcomes["decision_threshold"] = pd.to_numeric(
+            outcomes["decision_threshold"], errors="coerce"
+        )
+        outcomes["predicted_churn"] = outcomes["predicted_churn"].astype(bool)
+        outcomes["actual_churn"] = outcomes["actual_churn"].astype(bool)
+        for column in ("request_id", "customerID", "model_name"):
+            outcomes[column] = outcomes[column].astype("string")
+        return outcomes
+
+    def clear_history(self) -> int:
+        """Delete all outcomes, history rows, and parent request records."""
+        try:
+            with Session(self.engine) as session:
+                session.execute(delete(PredictionOutcome))
                 deleted = session.execute(delete(PredictionHistory)).rowcount or 0
                 session.execute(delete(PredictionRequest))
                 session.commit()

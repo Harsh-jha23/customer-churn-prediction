@@ -1,6 +1,6 @@
 # PostgreSQL Prediction Persistence
 
-Churn prediction requests, customer features, churn probabilities, risk bands, timestamps, and prediction history are persisted in PostgreSQL through [`src/churn_prediction/storage.py`](../src/churn_prediction/storage.py). Both the FastAPI backend and the Streamlit dashboard write through the same SQLAlchemy repository, so every audit row is linked to its originating request.
+Churn prediction requests, customer features, churn probabilities, risk bands, timestamps, prediction history, and observed outcome labels are persisted in PostgreSQL through [`src/churn_prediction/storage.py`](../src/churn_prediction/storage.py). Both the FastAPI backend and the Streamlit dashboard write through the same SQLAlchemy repository, so every audit row is linked to its originating request. Outcome labels written by `POST /monitoring/outcomes` power model performance monitoring (see [`docs/monitoring.md`](monitoring.md)).
 
 The selected XGBoost pipeline is unchanged: persistence records the existing uncalibrated probability, fixed `0.5` decision threshold, `Yes`/`No` churn label, and presentation-only risk band (`Low < 0.25`, `Moderate 0.25–<0.50`, `High 0.50–<0.75`, `Critical >= 0.75`).
 
@@ -40,7 +40,7 @@ If you use an existing PostgreSQL server instead, create a database and role and
 
 ## Schema
 
-Two tables are created in the configured database:
+Three tables are created in the configured database:
 
 ### `prediction_requests`
 
@@ -80,12 +80,32 @@ One row per scored customer. `id` is a bigint primary key; `request_id` referenc
 | `total_charges` | `double` | Denormalized total charges |
 | `customer_features` | `jsonb` | Full raw feature payload for the customer row |
 
+### `prediction_outcomes`
+
+One row per labeled prediction, created by `POST /monitoring/outcomes` or `PredictionStore.record_outcomes()`. `id` is a bigint primary key; `history_id` references `prediction_history.id` with `ON DELETE CASCADE` and is unique so re-recording updates the existing label instead of duplicating it. `request_id` also references `prediction_requests.request_id` with `ON DELETE CASCADE`.
+
+| Column | Type | Purpose |
+| --- | --- | --- |
+| `id` | `bigint` (primary key) | Outcome row identifier |
+| `history_id` | `bigint` (foreign key, unique, indexed) | Matched `prediction_history` row |
+| `request_id` | `uuid` (foreign key, indexed) | Originating scoring request |
+| `customer_id` | `varchar(128)`, indexed | Customer identifier matched by `customerID` |
+| `model_name` | `varchar(128)` | Model artifact/pipeline label copied from the request |
+| `predicted_probability` | `double` | Stored predicted churn probability |
+| `predicted_churn` | `boolean` | Stored binary prediction (`probability >= 0.5`) |
+| `decision_threshold` | `double` | Threshold applied to the stored prediction |
+| `actual_churn` | `boolean` | Observed churn label (`true` = churned) |
+| `predicted_at` | `timestamptz` | UTC prediction timestamp copied from history |
+| `observed_at` | `timestamptz`, indexed | UTC time the outcome was observed |
+
+Outcome matching selects the stored prediction by `customerID`, optionally constrained by `request_id`, and otherwise uses the latest prediction (`created_at DESC, id DESC`). An unmatched customer/request raises `OutcomeLookupError` (mapped to API `404`); the batch is validated before any rows are written, and matching plus persistence happen in one transaction. The unique `history_id` enforces an upsert: recording the same prediction again updates `actual_churn` and `observed_at`. `PredictionStore.clear_history()` deletes outcomes first, then history and requests.
+
 SQLAlchemy uses `JSONB` and native `UUID` on PostgreSQL; SQLite uses JSON text and a SQLite-compatible integer primary key so the repository has a fast, isolated test harness.
 
 ## Integration behavior
 
-- **FastAPI:** `create_app()` initializes a `PredictionStore` during lifespan startup. Successful `/predict` calls persist one request with one history row; `/predict/batch` calls persist one request with one history row per customer, preserving request order and `customerID` values.
-- **Streamlit dashboard:** Single-customer and batch CSV scores are saved to the same tables. The **Prediction history** page filters, charts, exports, and clears rows from PostgreSQL.
+- **FastAPI:** `create_app()` initializes a `PredictionStore` during lifespan startup. Successful `/predict` calls persist one request with one history row; `/predict/batch` calls persist one request with one history row per customer, preserving request order and `customerID` values. `POST /monitoring/outcomes` records labels in `prediction_outcomes`, and monitoring reads recent history features and outcomes from the same store. If the store is unavailable, scoring still succeeds but outcome recording returns `503` and monitoring performance is reported as `unavailable`.
+- **Streamlit dashboard:** Single-customer and batch CSV scores are saved to the same tables. The **Prediction history** page filters, charts, exports, and clears rows from PostgreSQL (clearing also removes linked outcomes).
 - **Graceful degradation:** If PostgreSQL is unreachable or `DATABASE_URL` is invalid, the API still starts, `/health` stays focused on model health, and predictions still return normally. Persistence failures are logged and surfaced as a dashboard warning instead of discarding a score. API prediction responses keep their existing schema.
 - **Password masking:** The dashboard maintenance panel prints the connection URL with the password redacted via `engine.url.render_as_string(hide_password=True)`.
 
@@ -150,6 +170,13 @@ SELECT r.endpoint, count(DISTINCT r.request_id) AS requests,
 FROM prediction_requests r
 JOIN prediction_history h USING (request_id)
 GROUP BY r.endpoint;
+
+-- Outcome labels joined back to stored probabilities
+SELECT o.observed_at, o.customer_id, o.actual_churn,
+       o.predicted_churn, o.predicted_probability, o.model_name
+FROM prediction_outcomes o
+ORDER BY o.observed_at DESC
+LIMIT 20;
 ```
 
 ## Tests
@@ -159,4 +186,4 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\python.exe -m pytest tests\unit\test_storage_unit.py tests\integration -ra
 ```
 
-Storage tests exercise configuration parsing (including psycopg URL normalization and PostgreSQL engine creation), request/history round trips, `customer_features` JSON persistence, clearing history with cascading request deletion, and wrapped database errors. Most tests use temporary SQLite databases so they run without a PostgreSQL server. When `CHURN_TEST_POSTGRES_URL` points at a dedicated PostgreSQL test database, `tests/integration/test_postgres_integration.py` also verifies real PostgreSQL table creation, UUID/JSONB persistence, API persistence, and `ON DELETE CASCADE` behavior. GitHub Actions runs these integration tests against a PostgreSQL 16 service container on every push; see [`docs/testing.md`](testing.md).
+Storage tests exercise configuration parsing (including psycopg URL normalization and PostgreSQL engine creation), request/history/outcome round trips, outcome matching by customer or request ID with upserts, `load_recent_features`, `customer_features` JSON persistence, clearing history with cascading request/outcome deletion, and wrapped database errors. Most tests use temporary SQLite databases so they run without a PostgreSQL server. When `CHURN_TEST_POSTGRES_URL` points at a dedicated PostgreSQL test database, `tests/integration/test_postgres_integration.py` also verifies real PostgreSQL table creation (including `prediction_outcomes`), UUID/JSONB persistence, outcome recording, API persistence/outcome feedback, and `ON DELETE CASCADE` behavior. GitHub Actions runs these integration tests against a PostgreSQL 16 service container on every push; see [`docs/testing.md`](testing.md).

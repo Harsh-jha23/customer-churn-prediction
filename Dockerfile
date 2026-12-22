@@ -23,7 +23,7 @@ RUN python -m pip install --upgrade pip \
 COPY --chown=app:app src ./src
 COPY --chown=app:app docs/figures ./docs/figures
 COPY --chown=app:app .streamlit ./.streamlit
-RUN mkdir -p /app/data/raw /app/data/processed /app/models \
+RUN mkdir -p /app/data/raw /app/data/processed /app/models /app/monitoring \
     && chown -R app:app /app
 
 USER app

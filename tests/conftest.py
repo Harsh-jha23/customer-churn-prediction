@@ -43,6 +43,14 @@ def fitted_model_path(tmp_path_factory, fitted_pipeline) -> Path:
 
 
 @pytest.fixture
+def reference_profile() -> dict[str, object]:
+    """Return a baseline drift profile built from synthetic reference customers."""
+    from churn_prediction.monitoring import build_reference_profile
+
+    return build_reference_profile(make_customer_frame(n_rows=120))
+
+
+@pytest.fixture
 def sqlite_store(tmp_path) -> Iterator[PredictionStore]:
     """Yield an isolated SQLite-backed prediction store for tests."""
     store = PredictionStore(f"sqlite:///{(tmp_path / 'predictions.db').as_posix()}")

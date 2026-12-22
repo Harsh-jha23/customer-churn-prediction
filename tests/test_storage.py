@@ -78,17 +78,23 @@ class TestDatabaseConfiguration(unittest.TestCase):
         )
         self.assertEqual(
             set(Base.metadata.tables),
-            {"prediction_requests", "prediction_history"},
+            {"prediction_requests", "prediction_history", "prediction_outcomes"},
         )
         self.assertIn("prediction_requests", ddl)
         self.assertIn("prediction_history", ddl)
+        self.assertIn("prediction_outcomes", ddl)
         self.assertIn("request_id UUID NOT NULL", ddl)
         self.assertIn("TIMESTAMP WITH TIME ZONE", ddl)
         self.assertIn("request_payload JSONB", ddl)
         self.assertIn("customer_features JSONB NOT NULL", ddl)
+        self.assertIn("actual_churn BOOLEAN NOT NULL", ddl)
         self.assertIn("id BIGSERIAL NOT NULL", ddl)
         self.assertIn(
             "FOREIGN KEY(request_id) REFERENCES prediction_requests (request_id) ON DELETE CASCADE",
+            ddl,
+        )
+        self.assertIn(
+            "FOREIGN KEY(history_id) REFERENCES prediction_history (id) ON DELETE CASCADE",
             ddl,
         )
 

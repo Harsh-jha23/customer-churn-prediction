@@ -26,4 +26,4 @@ jobs:
       - name: Verify application imports inside the image
         run: >-
           docker run --rm churn-prediction:ci
-          python -c "import churn_prediction.api, churn_prediction.dashboard, churn_prediction.storage; print('application imports ok')"
+          python -c "import churn_prediction.api, churn_prediction.dashboard, churn_prediction.logging_config, churn_prediction.monitoring, churn_prediction.storage; print('application imports ok')"
