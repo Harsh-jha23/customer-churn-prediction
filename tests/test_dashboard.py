@@ -1,7 +1,6 @@
-"""Tests for dashboard risk bands, history persistence, and helper logic."""
+"""Tests for dashboard risk bands and history date helpers."""
 
 import sys
-import tempfile
 import unittest
 from datetime import UTC
 from pathlib import Path
@@ -14,14 +13,12 @@ for path in (PROJECT_ROOT, SRC_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from churn_prediction.dashboard import (
+from churn_prediction.dashboard import _history_date_filter
+from churn_prediction.storage import (
     HISTORY_COLUMNS,
-    _history_date_filter,
     add_risk_columns,
-    append_prediction_history,
     build_history_records,
     classify_risk,
-    load_prediction_history,
 )
 
 
@@ -77,65 +74,15 @@ class TestRiskBands(unittest.TestCase):
             add_risk_columns(pd.DataFrame({"churn_probability": ["bad"]}))
 
 
-class TestPredictionHistory(unittest.TestCase):
-    def test_missing_history_returns_empty_typed_frame(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            path = Path(tmp_dir) / "missing.csv"
-            history = load_prediction_history(path)
-        self.assertTrue(history.empty)
-        self.assertEqual(list(history.columns), list(HISTORY_COLUMNS))
-
-    def test_append_and_reload_preserves_details_and_risk(self) -> None:
-        predictions = pd.DataFrame(
-            {
-                "customerID": ["A-001", "B-002"],
-                "churn_probability": [0.08, 0.88],
-                "churn_label": ["No", "Yes"],
-            }
-        )
-        details = pd.DataFrame(
-            {
-                "Contract": ["One year", "Two year"],
-                "tenure": [12, 48],
-                "MonthlyCharges": [55.0, 92.5],
-                "TotalCharges": [660.0, 4440.0],
-            }
-        )
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            path = Path(tmp_dir) / "history.csv"
-            append_prediction_history(
-                predictions,
-                source="Unit test",
-                customer_details=details,
-                path=path,
-            )
-            history = load_prediction_history(path)
-
-        self.assertEqual(len(history), 2)
-        self.assertEqual(history["customerID"].tolist(), ["A-001", "B-002"])
-        self.assertEqual(history["risk_category"].tolist(), ["Low", "Critical"])
-        self.assertEqual(history["source"].unique().tolist(), ["Unit test"])
-        self.assertEqual(history["contract"].tolist(), ["One year", "Two year"])
-        self.assertEqual(history["tenure"].tolist(), [12, 48])
-        self.assertTrue(pd.api.types.is_datetime64_any_dtype(history["timestamp"]))
-        self.assertEqual(history["decision_threshold"].tolist(), [0.5, 0.5])
-
-    def test_build_records_generates_ids_and_appends(self) -> None:
-        predictions = pd.DataFrame(
-            {
-                "churn_probability": [0.31],
-                "churn_label": ["No"],
-            }
-        )
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            path = Path(tmp_dir) / "history.csv"
-            append_prediction_history(predictions, source="Batch upload", path=path)
-            append_prediction_history(predictions, source="Batch upload", path=path)
-            history = load_prediction_history(path)
-
-        self.assertEqual(len(history), 2)
-        self.assertEqual(history["customerID"].tolist(), ["row-1", "row-1"])
-        self.assertEqual(history["risk_category"].tolist(), ["Moderate", "Moderate"])
+class TestHistoryHelpers(unittest.TestCase):
+    def test_build_records_generates_ids_and_columns(self) -> None:
+        predictions = pd.DataFrame({"churn_probability": [0.31], "churn_label": ["No"]})
+        records = build_history_records(predictions, source="Batch upload")
+        self.assertEqual(list(records.columns), list(HISTORY_COLUMNS))
+        self.assertEqual(records["customerID"].tolist(), ["row-1"])
+        self.assertEqual(records["risk_category"].tolist(), ["Moderate"])
+        self.assertFalse(bool(records["churn_prediction"].iloc[0]))
+        self.assertEqual(records["decision_threshold"].tolist(), [0.5])
 
     def test_history_date_filter_returns_utc_day_bounds(self) -> None:
         history = pd.DataFrame(
@@ -168,6 +115,8 @@ class TestPredictionHistory(unittest.TestCase):
                 source="Test",
                 customer_details=pd.DataFrame({"Contract": ["One year", "Two year"]}),
             )
+        with self.assertRaisesRegex(ValueError, "request_id"):
+            build_history_records(valid, source="Test", request_id="not-a-uuid")
 
 
 if __name__ == "__main__":

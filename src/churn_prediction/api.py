@@ -29,6 +29,7 @@ from .predict import (
     load_model,
     predict_churn,
 )
+from .storage import PredictionStore, PredictionStoreError
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +201,38 @@ def _run_prediction(model: object, customers: pd.DataFrame) -> pd.DataFrame:
         ) from exc
 
 
+def _get_prediction_store(request: Request) -> PredictionStore | None:
+    return getattr(request.app.state, "prediction_store", None)
+
+
+def _persist_predictions(
+    request: Request,
+    predictions: pd.DataFrame,
+    customer_details: pd.DataFrame,
+    *,
+    source: str,
+    mode: str,
+    endpoint: str,
+) -> None:
+    """Best-effort persistence; scoring stays available if the database is down."""
+    store = _get_prediction_store(request)
+    if store is None:
+        logger.warning("Prediction store unavailable; skipping persistence for %s.", endpoint)
+        return
+    try:
+        store.save_predictions(
+            predictions,
+            source=source,
+            customer_details=customer_details,
+            decision_threshold=DEFAULT_DECISION_THRESHOLD,
+            mode=mode,
+            endpoint=endpoint,
+            model_name=str(getattr(request.app.state, "model_path", "")),
+        )
+    except (PredictionStoreError, TypeError, ValueError):
+        logger.exception("Could not persist predictions for %s.", endpoint)
+
+
 def _to_prediction_response(row: pd.Series) -> PredictionResponse:
     customer_id = row.get(ID_COLUMN)
     if customer_id is not None and pd.isna(customer_id):
@@ -263,13 +296,21 @@ def _register_exception_handlers(app: FastAPI) -> None:
         )
 
 
-def create_app(model_path: str | Path | None = None) -> FastAPI:
+def create_app(
+    model_path: str | Path | None = None,
+    prediction_store: PredictionStore | None = None,
+) -> FastAPI:
     """Create the FastAPI application and configure model loading.
 
     The model is loaded during the FastAPI lifespan startup. If loading fails,
     the app still starts in an unhealthy state: ``GET /health`` returns 503 and
     prediction endpoints return a structured 503 error until a valid model is
     supplied and the app is restarted (or ``app.state.model`` is set).
+
+    A PostgreSQL-backed ``PredictionStore`` is initialized at startup unless one
+    is injected. If the database is unavailable, the API stays healthy and serves
+    predictions without persisting history; persistence failures are logged and
+    never discard a successful prediction response.
     """
     configured_path = Path(
         model_path
@@ -282,15 +323,28 @@ def create_app(model_path: str | Path | None = None) -> FastAPI:
         app.state.model_path = configured_path
         app.state.model = None
         app.state.model_error = None
+        app.state.prediction_store = prediction_store
+        app.state.prediction_store_error = None
+        owns_store = False
         try:
             app.state.model = load_model(configured_path)
         except Exception as exc:  # noqa: BLE001 - keep health endpoint available on any load error
             app.state.model_error = str(exc)
             logger.warning("Could not load churn model from %s: %s", configured_path, exc)
+        if prediction_store is None:
+            try:
+                app.state.prediction_store = PredictionStore()
+                owns_store = True
+            except (PredictionStoreError, ValueError) as exc:
+                app.state.prediction_store_error = str(exc)
+                logger.warning("Prediction history database unavailable: %s", exc)
         try:
             yield
         finally:
             app.state.model = None
+            if owns_store and app.state.prediction_store is not None:
+                app.state.prediction_store.close()
+            app.state.prediction_store = None
 
     app = FastAPI(
         title="Customer Churn Prediction API",
@@ -340,6 +394,14 @@ def create_app(model_path: str | Path | None = None) -> FastAPI:
         model = _get_loaded_model(request)
         frame = pd.DataFrame([customer.model_dump()])
         predictions = _run_prediction(model, frame)
+        _persist_predictions(
+            request,
+            predictions,
+            frame,
+            source="API",
+            mode="single",
+            endpoint="/predict",
+        )
         return _to_prediction_response(predictions.iloc[0])
 
     @app.post(
@@ -352,6 +414,14 @@ def create_app(model_path: str | Path | None = None) -> FastAPI:
         model = _get_loaded_model(request)
         frame = pd.DataFrame([customer.model_dump() for customer in payload.customers])
         predictions = _run_prediction(model, frame)
+        _persist_predictions(
+            request,
+            predictions,
+            frame,
+            source="API",
+            mode="batch",
+            endpoint="/predict/batch",
+        )
         responses = [_to_prediction_response(row) for _, row in predictions.iterrows()]
         return BatchPredictionResponse(
             count=len(responses),

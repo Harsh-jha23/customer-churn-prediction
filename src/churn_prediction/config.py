@@ -47,8 +47,9 @@ DEFAULT_MODEL_PATH = MODELS_DIR / "churn_model.joblib"
 MODEL_PATH_ENV_VAR = "CHURN_MODEL_PATH"
 DEFAULT_DECISION_THRESHOLD = 0.5
 
-# Dashboard prediction history (local, git-ignored under data/processed)
-PREDICTION_HISTORY_PATH = PROCESSED_DATA_DIR / "prediction_history.csv"
+# Prediction history persistence (PostgreSQL via SQLAlchemy + psycopg 3)
+DATABASE_URL_ENV_VAR = "DATABASE_URL"
+DEFAULT_DATABASE_URL = "postgresql+psycopg://churn:churn@localhost:5432/churn_prediction"
 
 
 def ensure_project_dirs() -> None:

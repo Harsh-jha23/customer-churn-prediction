@@ -16,7 +16,6 @@ from __future__ import annotations
 import html
 import os
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +34,6 @@ from churn_prediction.config import (
     DEFAULT_MODEL_PATH,
     ID_COLUMN,
     MODEL_PATH_ENV_VAR,
-    PREDICTION_HISTORY_PATH,
     TARGET_COLUMN,
 )
 from churn_prediction.data import clean_telco_churn, load_raw_data
@@ -51,8 +49,15 @@ from churn_prediction.predict import (
     load_model,
     predict_churn,
 )
+from churn_prediction.storage import (
+    RISK_ORDER,
+    PredictionStore,
+    PredictionStoreError,
+    add_risk_columns,
+    classify_risk,
+    resolve_database_url,
+)
 
-RISK_ORDER = ("Low", "Moderate", "High", "Critical")
 RISK_COLORS = {
     "Low": "#059669",
     "Moderate": "#D97706",
@@ -65,25 +70,6 @@ RISK_DESCRIPTIONS = {
     "High": "High churn risk",
     "Critical": "Critical churn risk",
 }
-HISTORY_COLUMNS = (
-    "timestamp",
-    "customerID",
-    "source",
-    "churn_probability",
-    "risk_category",
-    "churn_label",
-    "decision_threshold",
-    "contract",
-    "tenure",
-    "monthly_charges",
-    "total_charges",
-)
-DETAIL_COLUMNS = {
-    "Contract": "contract",
-    "tenure": "tenure",
-    "MonthlyCharges": "monthly_charges",
-    "TotalCharges": "total_charges",
-}
 TENURE_BIN_EDGES = (-1, 6, 12, 24, 48, 72)
 TENURE_BIN_LABELS = ("0–6", "7–12", "13–24", "25–48", "49–72")
 CHART_ACCENT = "#4F46E5"
@@ -91,149 +77,15 @@ CHART_MUTED = "#64748B"
 CHART_GRID = "#E2E8F0"
 
 
-def classify_risk(probability: float) -> str:
-    """Return the risk band for a churn probability.
-
-    Bands are aligned with the fixed 0.50 decision threshold: probabilities at
-    or above 0.50 are flagged as high or critical risk, while values below 0.25
-    are considered low risk. The bands are a presentation aid and do not change
-    the model's binary prediction.
-    """
-    if isinstance(probability, bool) or not isinstance(probability, (int, float, np.number)):
-        raise TypeError("probability must be a numeric value.")
-    value = float(probability)
-    if not np.isfinite(value) or not 0.0 <= value <= 1.0:
-        raise ValueError("probability must be between 0 and 1.")
-    if value < 0.25:
-        return "Low"
-    if value < 0.50:
-        return "Moderate"
-    if value < 0.75:
-        return "High"
-    return "Critical"
+@st.cache_resource(show_spinner=False)
+def load_prediction_store(database_url: str) -> PredictionStore:
+    """Create and cache the PostgreSQL prediction store for dashboard sessions."""
+    return PredictionStore(database_url)
 
 
-def add_risk_columns(predictions: pd.DataFrame) -> pd.DataFrame:
-    """Return predictions with a ``risk_category`` column."""
-    if not isinstance(predictions, pd.DataFrame):
-        raise TypeError("predictions must be a pandas DataFrame.")
-    if CHURN_PROBABILITY_COLUMN not in predictions.columns:
-        raise ValueError(f"predictions must include {CHURN_PROBABILITY_COLUMN!r}.")
-    result = predictions.copy()
-    result[CHURN_PROBABILITY_COLUMN] = pd.to_numeric(
-        result[CHURN_PROBABILITY_COLUMN], errors="coerce"
-    )
-    if result[CHURN_PROBABILITY_COLUMN].isna().any():
-        raise ValueError("predictions contain non-numeric churn probabilities.")
-    result["risk_category"] = result[CHURN_PROBABILITY_COLUMN].map(classify_risk)
-    return result
-
-
-def _history_details(customer_details: pd.DataFrame | None, row_count: int) -> pd.DataFrame:
-    """Map raw customer detail columns to compact history columns."""
-    details = pd.DataFrame(index=pd.RangeIndex(row_count))
-    for source_column, target_column in DETAIL_COLUMNS.items():
-        details[target_column] = pd.NA
-    if customer_details is None:
-        return details
-    if not isinstance(customer_details, pd.DataFrame):
-        raise TypeError("customer_details must be a pandas DataFrame when provided.")
-    if len(customer_details) != row_count:
-        raise ValueError("customer_details must have the same number of rows as predictions.")
-    for source_column, target_column in DETAIL_COLUMNS.items():
-        if source_column in customer_details.columns:
-            details[target_column] = customer_details[source_column].to_numpy()
-    return details
-
-
-def build_history_records(
-    predictions: pd.DataFrame,
-    source: str,
-    customer_details: pd.DataFrame | None = None,
-    decision_threshold: float = DEFAULT_DECISION_THRESHOLD,
-) -> pd.DataFrame:
-    """Build a normalized history table from prediction results.
-
-    ``predictions`` must contain ``churn_probability`` and ``churn_label``. A
-    ``customerID`` column is preserved when present; otherwise stable row-based
-    identifiers are generated so every history row remains traceable.
-    """
-    if not isinstance(predictions, pd.DataFrame):
-        raise TypeError("predictions must be a pandas DataFrame.")
-    if predictions.empty:
-        raise ValueError("predictions must contain at least one row.")
-    if CHURN_PROBABILITY_COLUMN not in predictions.columns:
-        raise ValueError(f"predictions must include {CHURN_PROBABILITY_COLUMN!r}.")
-    if CHURN_LABEL_COLUMN not in predictions.columns:
-        raise ValueError(f"predictions must include {CHURN_LABEL_COLUMN!r}.")
-    if not isinstance(source, str) or not source.strip():
-        raise ValueError("source must be a non-empty string.")
-    if not 0.0 < float(decision_threshold) < 1.0:
-        raise ValueError("decision_threshold must be strictly between 0 and 1.")
-
-    row_count = len(predictions)
-    if ID_COLUMN in predictions.columns:
-        identifiers = [
-            str(value).strip() if not pd.isna(value) and str(value).strip() else f"row-{index + 1}"
-            for index, value in enumerate(predictions[ID_COLUMN].tolist())
-        ]
-    else:
-        identifiers = [f"row-{index + 1}" for index in range(row_count)]
-
-    details = _history_details(customer_details, row_count)
-    records = pd.DataFrame(
-        {
-            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
-            "customerID": identifiers,
-            "source": source.strip(),
-            "churn_probability": predictions[CHURN_PROBABILITY_COLUMN].to_numpy(),
-            "risk_category": predictions[CHURN_PROBABILITY_COLUMN].map(classify_risk).to_numpy(),
-            "churn_label": predictions[CHURN_LABEL_COLUMN].astype(str).to_numpy(),
-            "decision_threshold": float(decision_threshold),
-        }
-    )
-    records = pd.concat([records, details], axis=1)
-    return records.loc[:, list(HISTORY_COLUMNS)]
-
-
-def load_prediction_history(path: str | Path = PREDICTION_HISTORY_PATH) -> pd.DataFrame:
-    """Load local prediction history, returning an empty typed frame if absent."""
-    history_path = Path(path).expanduser()
-    if not history_path.is_file() or history_path.stat().st_size == 0:
-        return pd.DataFrame(columns=list(HISTORY_COLUMNS))
-    history = pd.read_csv(history_path)
-    missing = sorted(set(HISTORY_COLUMNS) - set(history.columns))
-    if missing:
-        raise ValueError(f"Prediction history is missing columns: {missing}")
-    history = history.loc[:, list(HISTORY_COLUMNS)].copy()
-    history["timestamp"] = pd.to_datetime(history["timestamp"], utc=True, errors="coerce")
-    history["churn_probability"] = pd.to_numeric(history["churn_probability"], errors="coerce")
-    history["decision_threshold"] = pd.to_numeric(history["decision_threshold"], errors="coerce")
-    for column in ("contract", "churn_label", "risk_category", "source"):
-        history[column] = history[column].astype("string")
-    return history
-
-
-def append_prediction_history(
-    predictions: pd.DataFrame,
-    source: str,
-    customer_details: pd.DataFrame | None = None,
-    path: str | Path = PREDICTION_HISTORY_PATH,
-    decision_threshold: float = DEFAULT_DECISION_THRESHOLD,
-) -> pd.DataFrame:
-    """Append prediction results to the local CSV history and return all rows."""
-    history_path = Path(path).expanduser()
-    records = build_history_records(
-        predictions,
-        source=source,
-        customer_details=customer_details,
-        decision_threshold=decision_threshold,
-    )
-    existing = load_prediction_history(history_path)
-    combined = pd.concat([existing, records], ignore_index=True)
-    history_path.parent.mkdir(parents=True, exist_ok=True)
-    combined.to_csv(history_path, index=False)
-    return combined
+def _get_prediction_store() -> PredictionStore:
+    """Return the cached prediction store configured from DATABASE_URL."""
+    return load_prediction_store(resolve_database_url())
 
 
 @st.cache_data(show_spinner="Scoring customer portfolio…")
@@ -1155,12 +1007,15 @@ def _render_single_tab(model: object) -> None:
                 "contributions": explanation["contributions"],
             }
             try:
-                append_prediction_history(
+                _get_prediction_store().save_predictions(
                     prediction,
                     source="Single customer",
                     customer_details=customer,
+                    mode="single",
+                    endpoint="dashboard:single",
+                    model_name=_model_label(model),
                 )
-            except (OSError, ValueError, TypeError) as exc:
+            except (PredictionStoreError, ValueError, TypeError) as exc:
                 st.warning(f"Prediction scored, but history could not be saved: {exc}")
         except (ValueError, TypeError, RuntimeError) as exc:
             st.error(f"Could not score this customer: {exc}")
@@ -1244,12 +1099,15 @@ def _render_batch_tab(model: object, scored: pd.DataFrame) -> None:
             result["churn_label"] = predictions[CHURN_LABEL_COLUMN].to_numpy()
             st.session_state["batch_prediction"] = result
             try:
-                append_prediction_history(
+                _get_prediction_store().save_predictions(
                     predictions,
                     source="Batch upload",
                     customer_details=scoring_frame,
+                    mode="batch",
+                    endpoint="dashboard:batch",
+                    model_name=_model_label(model),
                 )
-            except (OSError, ValueError, TypeError) as exc:
+            except (PredictionStoreError, ValueError, TypeError) as exc:
                 st.warning(f"Batch scored, but history could not be saved: {exc}")
         except (ValueError, TypeError, RuntimeError) as exc:
             st.error(f"Could not score this batch: {exc}")
@@ -1418,12 +1276,13 @@ def _render_history() -> None:
     _render_header(
         "Audit trail",
         "Prediction history",
-        "Every dashboard score is appended to a local CSV audit trail so retention "
-        "teams can revisit priorities, compare batches, and export decisions.",
+        "Every dashboard score is persisted to PostgreSQL so retention teams can revisit "
+        "priorities, compare batches, and export decisions with full request lineage.",
     )
     try:
-        history = load_prediction_history()
-    except (ValueError, OSError) as exc:
+        store = _get_prediction_store()
+        history = store.load_history()
+    except (PredictionStoreError, ValueError) as exc:
         st.error(f"Could not load prediction history: {exc}")
         return
 
@@ -1574,9 +1433,9 @@ def _render_history() -> None:
         )
 
     with st.expander("History maintenance"):
-        st.caption(f"Local file: {PREDICTION_HISTORY_PATH}")
+        st.caption(f"Database: {store.display_url} · Backend: {store.backend}")
         confirm = st.checkbox(
-            "I understand this permanently deletes the local prediction history.",
+            "I understand this permanently deletes all stored prediction history.",
             key="confirm_clear_history",
         )
         if st.button(
@@ -1586,11 +1445,11 @@ def _render_history() -> None:
             key="clear_history_button",
         ):
             try:
-                PREDICTION_HISTORY_PATH.unlink(missing_ok=True)
-            except OSError as exc:
+                deleted = store.clear_history()
+            except PredictionStoreError as exc:
                 st.error(f"Could not delete history: {exc}")
             else:
-                st.success("Prediction history cleared.")
+                st.success(f"Prediction history cleared ({deleted:,} rows removed).")
                 st.rerun()
 
 

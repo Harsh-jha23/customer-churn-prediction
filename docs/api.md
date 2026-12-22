@@ -27,6 +27,12 @@ The `app` object is exported as `churn_prediction.api:app` for Uvicorn. The defa
 $env:CHURN_MODEL_PATH = "C:\path\to\model.joblib"
 ```
 
+## Prediction persistence
+
+Successful `/predict` and `/predict/batch` calls are persisted to PostgreSQL through `DATABASE_URL` (see [`docs/database.md`](database.md)). Each request writes one `prediction_requests` row plus one `prediction_history` row per scored customer, including probability, risk band, label, threshold, UTC timestamp, customer details, and raw features. The database is initialized during lifespan startup.
+
+Persistence is best-effort so scoring stays available if PostgreSQL is down or `DATABASE_URL` is misconfigured: the API still starts, `/health` continues to report model health, prediction responses keep the same schema, and persistence errors are logged server-side. The default local URL is `postgresql+psycopg://churn:churn@localhost:5432/churn_prediction`; start a local server with `docker compose up -d postgres` if needed.
+
 ## Endpoints
 
 | Method | Path | Purpose | Success | Errors |
@@ -240,4 +246,4 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\python.exe -m pytest tests\test_predict.py tests\test_api.py
 ```
 
-The tests cover model loading/prediction helpers, health checks, single and batch endpoint consistency, validation failures, missing-model degradation, structured `500` errors, unknown routes, and `CHURN_MODEL_PATH` configuration using temporary fitted pipelines rather than the committed repository state.
+The tests cover model loading/prediction helpers, health checks, single and batch endpoint consistency, validation failures, missing-model degradation, structured `500` errors, unknown routes, `CHURN_MODEL_PATH` configuration, PostgreSQL persistence round trips, and graceful behavior when the database is unavailable, using temporary fitted pipelines and SQLite-backed stores rather than the committed repository state.

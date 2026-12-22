@@ -21,6 +21,7 @@ for path in (PROJECT_ROOT, SRC_DIR):
 
 from churn_prediction.api import MAX_BATCH_SIZE, create_app
 from churn_prediction.features import build_model_pipeline
+from churn_prediction.storage import PredictionStore, PredictionStoreError, classify_risk
 from tests.helpers import make_customer_frame, make_customer_payload
 
 
@@ -232,6 +233,98 @@ class TestChurnAPI(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["model_path"], str(self.model_path))
+
+    def test_predictions_are_persisted_to_prediction_store(self) -> None:
+        payload = make_customer_payload(customerID="A-001")
+        batch = [
+            make_customer_payload(customerID="B-002", tenure=4),
+            make_customer_payload(customerID="C-003", tenure=48, Contract="Two year"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = PredictionStore(f"sqlite:///{(Path(tmp_dir) / 'api.db').as_posix()}")
+            try:
+                app = create_app(
+                    model_path=self.model_path,
+                    prediction_store=store,
+                )
+                with TestClient(app, raise_server_exceptions=False) as client:
+                    single = client.post("/predict", json=payload)
+                    batch_response = client.post("/predict/batch", json={"customers": batch})
+                history = store.load_history()
+                requests = store.load_requests()
+            finally:
+                store.close()
+
+        self.assertEqual(single.status_code, 200)
+        self.assertEqual(batch_response.status_code, 200)
+        self.assertEqual(len(history), 3)
+        self.assertEqual(history["customerID"].tolist(), ["A-001", "B-002", "C-003"])
+        self.assertEqual(history["source"].unique().tolist(), ["API"])
+        self.assertEqual(history["request_id"].nunique(), 2)
+        self.assertTrue(history["timestamp"].notna().all())
+        self.assertAlmostEqual(
+            history["churn_probability"].iloc[0],
+            single.json()["churn_probability"],
+        )
+        self.assertEqual(
+            history["risk_category"].tolist(),
+            [
+                classify_risk(single.json()["churn_probability"]),
+                *[
+                    classify_risk(item["churn_probability"])
+                    for item in batch_response.json()["predictions"]
+                ],
+            ],
+        )
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests["endpoint"].tolist(), ["/predict", "/predict/batch"])
+        self.assertEqual(requests["mode"].tolist(), ["single", "batch"])
+        self.assertEqual(requests["record_count"].tolist(), [1, 2])
+        self.assertEqual(requests["model_name"].tolist(), [str(self.model_path)] * 2)
+        self.assertTrue((requests["decision_threshold"] == 0.5).all())
+
+    def test_prediction_persistence_failure_does_not_fail_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store = PredictionStore(f"sqlite:///{(Path(tmp_dir) / 'api.db').as_posix()}")
+            try:
+                app = create_app(model_path=self.model_path, prediction_store=store)
+                with (
+                    mock.patch.object(
+                        store,
+                        "save_predictions",
+                        side_effect=PredictionStoreError("database down"),
+                    ),
+                    TestClient(app, raise_server_exceptions=False) as client,
+                ):
+                    single = client.post("/predict", json=make_customer_payload())
+                    batch = client.post(
+                        "/predict/batch",
+                        json={"customers": [make_customer_payload()]},
+                    )
+            finally:
+                store.close()
+
+        self.assertEqual(single.status_code, 200)
+        self.assertEqual(batch.status_code, 200)
+        self.assertIn("churn_probability", single.json())
+        self.assertEqual(batch.json()["count"], 1)
+
+    def test_startup_survives_unavailable_database(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_parent = Path(tmp_dir) / "missing" / "history.db"
+            invalid_url = f"sqlite:///{missing_parent.as_posix()}"
+            with mock.patch.dict(os.environ, {"DATABASE_URL": invalid_url}, clear=False):
+                app = create_app(model_path=self.model_path)
+                with TestClient(app, raise_server_exceptions=False) as client:
+                    health = client.get("/health")
+                    response = client.post("/predict", json=make_customer_payload())
+                    store_error = client.app.state.prediction_store_error
+                    store_available = client.app.state.prediction_store is not None
+
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(store_available)
+        self.assertIsNotNone(store_error)
 
 
 if __name__ == "__main__":

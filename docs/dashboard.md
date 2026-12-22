@@ -35,7 +35,7 @@ The visual theme is defined in [`.streamlit/config.toml`](../.streamlit/config.t
 | **Overview** | Portfolio KPIs (customers in view, actual churn rate, high/critical share, monthly revenue at risk), contract/internet/risk/tenure filters, Altair charts for risk distribution, churn rate by contract, risk mix by contract, and risk by tenure, plus the highest-risk customer table and filtered CSV export. |
 | **Score customers** | Two tabs: a **Single customer** form that scores one profile with local SHAP drivers, and a **Batch upload** tab that downloads a 19-feature + optional `customerID` template, previews an uploaded CSV, scores up to 5,000 customers, and exports the scored results. |
 | **Feature importance** | Grouped global SHAP importance from a deterministic 300-row sample of the held-out test set, a sortable importance table, interpretation notes, and the saved SHAP beeswarm figure when available. |
-| **Prediction history** | Local audit trail with date, risk-band, source, and customer-ID filters; KPI cards; daily prediction volume chart; table and filtered CSV export; and a confirmation-gated clear action. |
+| **Prediction history** | PostgreSQL-backed audit trail with date, risk-band, source, and customer-ID filters; KPI cards; daily prediction volume chart; table and filtered CSV export; and a confirmation-gated clear action. |
 
 ## Risk bands
 
@@ -52,21 +52,20 @@ Probabilities and SHAP values are uncalibrated because the selected XGBoost pipe
 
 ## Prediction history
 
-Every single-customer score and batch score is appended to:
+Every single-customer score and batch score is persisted to PostgreSQL using the `DATABASE_URL` connection configured for the API and dashboard. See [`docs/database.md`](database.md) for schema details, connection setup, and Docker Compose instructions.
 
-```text
-data/processed/prediction_history.csv
-```
+The history page reads the `prediction_history` table (joined to `prediction_requests` metadata) with these columns:
 
-The file is local, git-ignored, and created on the first prediction. History columns are:
+`request_id`, `timestamp`, `customerID`, `source`, `churn_probability`, `churn_prediction`, `risk_category`, `churn_label`, `decision_threshold`, `contract`, `tenure`, `monthly_charges`, `total_charges`.
 
-`timestamp`, `customerID`, `source`, `churn_probability`, `risk_category`, `churn_label`, `decision_threshold`, `contract`, `tenure`, `monthly_charges`, `total_charges`.
+Each request is also stored in `prediction_requests` with the endpoint/mode, model name, record count, UTC timestamp, decision threshold, and raw request payload. Full per-customer features are stored as JSONB on each history row.
 
 - Timestamps are recorded in UTC.
 - Missing `customerID` values receive stable `row-N` identifiers based on row order.
-- Batch uploads store each customer row as a history record.
-- If writing history fails (for example due to filesystem permissions), the prediction result is still displayed with a warning instead of being discarded.
-- The history page can clear the local file only after an explicit confirmation checkbox is checked.
+- Batch uploads store each customer row as a history record linked to one request.
+- The dashboard caches one `PredictionStore` per session. If PostgreSQL is unavailable, scoring still renders with a warning instead of discarding the result, and the history page shows the connection error.
+- The history page can clear all stored history and request rows only after an explicit confirmation checkbox is checked.
+- Passwords are masked in the database caption shown in the maintenance panel.
 
 ## Helper functions and tests
 
@@ -74,12 +73,12 @@ The dashboard separates pure helpers from Streamlit rendering so the core logic 
 
 - `classify_risk(probability)` validates numeric probabilities in `[0, 1]` and returns the risk band.
 - `add_risk_columns(predictions)` adds `risk_category` to a prediction DataFrame.
-- `build_history_records(...)`, `load_prediction_history(...)`, and `append_prediction_history(...)` normalize, validate, read, and append the audit CSV.
+- `PredictionStore` in [`src/churn_prediction/storage.py`](../src/churn_prediction/storage.py) initializes the tables and saves/loads/clears prediction requests and history in PostgreSQL.
 
-Run the dashboard tests with:
+Run the dashboard and storage tests with:
 
 ```bash
-pytest tests/test_dashboard.py
+pytest tests/test_dashboard.py tests/test_storage.py
 ```
 
-A local smoke check should start the dashboard against the real `models/churn_model.joblib`, verify the Overview page, score a single customer, upload and score a small batch, inspect feature importance and prediction history, and confirm `data/processed/prediction_history.csv` grows with each prediction.
+A local smoke check should start PostgreSQL (for example `docker compose up -d postgres`), start the dashboard against the real `models/churn_model.joblib` with `DATABASE_URL` set, verify the Overview page, score a single customer, upload and score a small batch, inspect feature importance and prediction history, and confirm new rows appear in `prediction_requests` and `prediction_history`.
