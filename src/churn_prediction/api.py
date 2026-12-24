@@ -1,10 +1,13 @@
 """FastAPI backend for churn prediction, batch scoring, and health checks."""
 
+from __future__ import annotations
+
 import logging
 import os
+import secrets
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -15,11 +18,12 @@ import pandas as pd
 from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sklearn.pipeline import Pipeline
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import (
+    API_KEY_ENV_VAR,
     DEFAULT_DECISION_THRESHOLD,
     DEFAULT_MODEL_PATH,
     ID_COLUMN,
@@ -41,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 MAX_BATCH_SIZE = 1000
 PREDICTION_ENDPOINTS = frozenset({"/predict", "/predict/batch"})
+PROTECTED_PATH_PREFIXES = ("/predict/", "/monitoring/")
+PROTECTED_PATHS = frozenset({"/predict", "/metrics", "/monitoring"})
 
 GenderValue = Literal["Female", "Male"]
 YesNoValue = Literal["Yes", "No"]
@@ -127,13 +133,22 @@ class BatchPredictionResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Service and loaded-model health information."""
+    """Liveness information for the service and loaded model."""
 
     status: Literal["healthy", "unhealthy"]
     model_loaded: bool
-    model_path: str
     model_type: str | None
     model_error: str | None
+    prediction_store_available: bool
+    decision_threshold: float
+
+
+class ReadinessResponse(BaseModel):
+    """Readiness information for serving predictions with persistence."""
+
+    status: Literal["ready", "not_ready"]
+    model_loaded: bool
+    prediction_store_available: bool
     decision_threshold: float
 
 
@@ -185,6 +200,19 @@ class OutcomeRequest(BaseModel):
         description=f"One to {MAX_BATCH_SIZE} observed outcomes.",
     )
 
+    @model_validator(mode="after")
+    def reject_duplicate_outcomes(self) -> OutcomeRequest:
+        """Reject repeated (customerID, request_id) entries in one batch."""
+        seen: set[tuple[str, UUID | None]] = set()
+        for outcome in self.outcomes:
+            key = (outcome.customerID, outcome.request_id)
+            if key in seen:
+                raise ValueError(
+                    "Duplicate outcomes for the same customer and request_id are not allowed."
+                )
+            seen.add(key)
+        return self
+
 
 class OutcomeResponse(BaseModel):
     """Confirmation of recorded outcome labels."""
@@ -222,6 +250,61 @@ def _describe_model(model: object) -> str:
         if estimator is not None:
             return f"Pipeline({type(estimator).__name__})"
     return type(model).__name__
+
+
+def _resolve_api_key(api_key: str | None = None) -> str | None:
+    """Resolve an optional API key from an argument or ``CHURN_API_KEY``."""
+    raw = api_key if api_key is not None else os.environ.get(API_KEY_ENV_VAR)
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise TypeError("CHURN_API_KEY must be a string.")
+    stripped = raw.strip()
+    return stripped or None
+
+
+def _path_requires_api_key(path: str) -> bool:
+    """Return True for scoring, monitoring, and metrics endpoints."""
+    normalized = "/" + path.strip("/")
+    return normalized in PROTECTED_PATHS or normalized.startswith(PROTECTED_PATH_PREFIXES)
+
+
+def _provided_api_key(request: Request) -> str | None:
+    """Extract an API key from ``X-API-Key`` or ``Authorization: Bearer``."""
+    header_key = request.headers.get("X-API-Key")
+    if header_key is not None and header_key.strip():
+        return header_key.strip()
+    authorization = request.headers.get("Authorization", "")
+    scheme, _, credentials = authorization.partition(" ")
+    if scheme.lower() == "bearer" and credentials.strip():
+        return credentials.strip()
+    return None
+
+
+def _api_key_matches(provided: str | None, expected: str) -> bool:
+    if not provided:
+        return False
+    return secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _safe_model_error(exc: Exception) -> str:
+    """Return a non-sensitive client-facing model loading error."""
+    if isinstance(exc, FileNotFoundError):
+        return "Model artifact not found."
+    if isinstance(exc, TypeError):
+        return "Model artifact is invalid or does not implement predict_proba()."
+    if isinstance(exc, ValueError):
+        return "Model artifact has invalid classes; expected [0, 1]."
+    return "Model artifact could not be loaded."
+
+
+def _response_headers(request: Request, headers: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Attach the resolved request ID to an error response."""
+    merged = dict(headers or {})
+    request_id = getattr(request.state, "request_id", None)
+    if request_id:
+        merged["X-Request-ID"] = str(request_id)
+    return merged
 
 
 def _get_loaded_model(request: Request) -> object:
@@ -350,6 +433,8 @@ def _persist_predictions(
             reason="store_unavailable",
         )
         return
+    model = getattr(request.app.state, "model", None)
+    model_name = _describe_model(model) if model is not None else None
     try:
         store.save_predictions(
             predictions,
@@ -358,7 +443,7 @@ def _persist_predictions(
             decision_threshold=DEFAULT_DECISION_THRESHOLD,
             mode=mode,
             endpoint=endpoint,
-            model_name=str(getattr(request.app.state, "model_path", "")),
+            model_name=model_name,
             request_id=request_id,
         )
     except (PredictionStoreError, TypeError, ValueError) as exc:
@@ -390,10 +475,11 @@ def _to_prediction_response(row: pd.Series) -> PredictionResponse:
 
 def _register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(APIError)
-    async def handle_api_error(_request: Request, exc: APIError) -> JSONResponse:
+    async def handle_api_error(request: Request, exc: APIError) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_payload(exc.error, exc.detail),
+            headers=_response_headers(request),
         )
 
     @app.exception_handler(RequestValidationError)
@@ -428,15 +514,16 @@ def _register_exception_handlers(app: FastAPI) -> None:
                 "Request validation failed.",
                 errors=issues,
             ),
+            headers=_response_headers(request),
         )
 
     @app.exception_handler(StarletteHTTPException)
-    async def handle_http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    async def handle_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         detail = exc.detail if isinstance(exc.detail, str) else "HTTP error."
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_payload("http_error", detail),
-            headers=exc.headers,
+            headers=_response_headers(request, exc.headers),
         )
 
     @app.exception_handler(Exception)
@@ -460,6 +547,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
                 "internal_server_error",
                 "An unexpected error occurred.",
             ),
+            headers=_response_headers(request),
         )
 
 
@@ -467,6 +555,7 @@ def create_app(
     model_path: str | Path | None = None,
     prediction_store: PredictionStore | None = None,
     monitoring: MonitoringService | None = None,
+    api_key: str | None = None,
 ) -> FastAPI:
     """Create the FastAPI application and configure model loading.
 
@@ -491,6 +580,7 @@ def create_app(
         if model_path is not None
         else os.environ.get(MODEL_PATH_ENV_VAR, str(DEFAULT_MODEL_PATH))
     ).expanduser()
+    configured_api_key = _resolve_api_key(api_key)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -512,8 +602,8 @@ def create_app(
                 model_path=str(configured_path),
                 model_type=_describe_model(app.state.model),
             )
-        except Exception as exc:  # noqa: BLE001 - keep health endpoint available on any load error
-            app.state.model_error = str(exc)
+        except Exception as exc:  # noqa: BLE001 - keep health/readiness up on any load error
+            app.state.model_error = _safe_model_error(exc)
             log_event(
                 logger,
                 logging.WARNING,
@@ -547,6 +637,13 @@ def create_app(
                 )
         if monitoring_service.store is None:
             monitoring_service.attach_store(app.state.prediction_store)
+        if configured_api_key is None:
+            log_event(
+                logger,
+                logging.WARNING,
+                "api_authentication_disabled",
+                "CHURN_API_KEY is not set; scoring and monitoring endpoints are unauthenticated.",
+            )
         log_event(
             logger,
             logging.INFO,
@@ -554,6 +651,7 @@ def create_app(
             "Churn prediction API started.",
             model_loaded=app.state.model is not None,
             prediction_store_available=app.state.prediction_store is not None,
+            api_authentication_enabled=configured_api_key is not None,
         )
         try:
             yield
@@ -583,7 +681,34 @@ def create_app(
         started = time.perf_counter()
         status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
         try:
-            response = await call_next(request)
+            if (
+                configured_api_key is not None
+                and _path_requires_api_key(request.url.path)
+                and not _api_key_matches(_provided_api_key(request), configured_api_key)
+            ):
+                status_code = status.HTTP_401_UNAUTHORIZED
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "authentication_failed",
+                    "API request rejected due to missing or invalid API key.",
+                    request_id=request_id,
+                    endpoint=request.url.path,
+                    status=status_code,
+                )
+                return JSONResponse(
+                    status_code=status_code,
+                    content=_error_payload("unauthorized", "Missing or invalid API key."),
+                    headers={
+                        "X-Request-ID": request_id,
+                        "WWW-Authenticate": "ApiKey",
+                    },
+                )
+            try:
+                response = await call_next(request)
+            except Exception:
+                status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+                raise
             status_code = response.status_code
             response.headers["X-Request-ID"] = request_id
             return response
@@ -615,7 +740,7 @@ def create_app(
     @app.get(
         "/health",
         response_model=HealthResponse,
-        summary="Check API and model health",
+        summary="Liveness check for the API and loaded model",
         responses={503: {"model": HealthResponse}},
     )
     def health_check(request: Request, response: Response) -> HealthResponse:
@@ -623,12 +748,34 @@ def create_app(
         is_loaded = model is not None
         if not is_loaded:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        store = getattr(request.app.state, "prediction_store", None)
         return HealthResponse(
             status="healthy" if is_loaded else "unhealthy",
             model_loaded=is_loaded,
-            model_path=str(getattr(request.app.state, "model_path", configured_path)),
             model_type=_describe_model(model) if is_loaded else None,
             model_error=getattr(request.app.state, "model_error", None),
+            prediction_store_available=store is not None,
+            decision_threshold=DEFAULT_DECISION_THRESHOLD,
+        )
+
+    @app.get(
+        "/ready",
+        response_model=ReadinessResponse,
+        summary="Readiness check for model and prediction-store availability",
+        responses={503: {"model": ReadinessResponse}},
+    )
+    def readiness_check(request: Request, response: Response) -> ReadinessResponse:
+        model = getattr(request.app.state, "model", None)
+        is_loaded = model is not None
+        store = getattr(request.app.state, "prediction_store", None)
+        store_available = store is not None and bool(store.ping())
+        is_ready = is_loaded and store_available
+        if not is_ready:
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return ReadinessResponse(
+            status="ready" if is_ready else "not_ready",
+            model_loaded=is_loaded,
+            prediction_store_available=store_available,
             decision_threshold=DEFAULT_DECISION_THRESHOLD,
         )
 

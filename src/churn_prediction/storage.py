@@ -243,7 +243,7 @@ def add_risk_columns(predictions: pd.DataFrame) -> pd.DataFrame:
 def _history_details(customer_details: pd.DataFrame | None, row_count: int) -> pd.DataFrame:
     """Map raw customer detail columns to compact history columns."""
     details = pd.DataFrame(index=pd.RangeIndex(row_count))
-    for source_column, target_column in DETAIL_COLUMNS.items():
+    for target_column in DETAIL_COLUMNS.values():
         details[target_column] = pd.NA
     if customer_details is None:
         return details
@@ -267,10 +267,7 @@ def _normalize_timestamp(timestamp: datetime | pd.Timestamp | str | None) -> dat
         raise ValueError("timestamp must be a valid datetime value.") from exc
     if pd.isna(parsed):
         raise ValueError("timestamp must be a valid datetime value.")
-    if parsed.tzinfo is None:
-        parsed = parsed.tz_localize("UTC")
-    else:
-        parsed = parsed.tz_convert("UTC")
+    parsed = parsed.tz_localize("UTC") if parsed.tzinfo is None else parsed.tz_convert("UTC")
     return parsed.to_pydatetime()
 
 
@@ -394,6 +391,7 @@ def create_database_engine(database_url: str | None = None, *, echo: bool = Fals
         options["connect_args"] = {"check_same_thread": False}
     elif backend == "postgresql":
         options["connect_args"] = {"connect_timeout": 5}
+        options.update({"pool_size": 5, "max_overflow": 10, "pool_recycle": 1800})
     return create_engine(url, **options)
 
 
@@ -414,10 +412,7 @@ def _safe_json_value(value: Any) -> Any:
         if pd.isna(value):
             return None
         parsed = pd.Timestamp(value)
-        if parsed.tzinfo is None:
-            parsed = parsed.tz_localize("UTC")
-        else:
-            parsed = parsed.tz_convert("UTC")
+        parsed = parsed.tz_localize("UTC") if parsed.tzinfo is None else parsed.tz_convert("UTC")
         return parsed.isoformat()
     if isinstance(value, dict):
         return {str(key): _safe_json_value(item) for key, item in value.items()}
@@ -765,22 +760,34 @@ class PredictionStore:
                 }
             )
 
+        seen_keys: set[tuple[str, uuid.UUID | None]] = set()
+        for entry in normalized:
+            key = (entry["customerID"], entry["request_id"])
+            if key in seen_keys:
+                raise ValueError(f"Duplicate outcome entries for customer {entry['customerID']!r}.")
+            seen_keys.add(key)
+
         try:
             with Session(self.engine) as session:
                 missing: list[str] = []
                 matched: dict[int, tuple[dict[str, Any], PredictionHistory]] = {}
+                customer_ids = sorted({entry["customerID"] for entry in normalized})
+                history_rows = session.scalars(
+                    select(PredictionHistory)
+                    .where(PredictionHistory.customer_id.in_(customer_ids))
+                    .order_by(PredictionHistory.created_at.desc(), PredictionHistory.id.desc())
+                ).all()
+                histories_by_customer: dict[str, list[PredictionHistory]] = {}
+                for row in history_rows:
+                    histories_by_customer.setdefault(row.customer_id, []).append(row)
                 for entry in normalized:
-                    statement = select(PredictionHistory).where(
-                        PredictionHistory.customer_id == entry["customerID"]
-                    )
-                    if entry["request_id"] is not None:
-                        statement = statement.where(
-                            PredictionHistory.request_id == entry["request_id"]
-                        )
-                    statement = statement.order_by(
-                        PredictionHistory.created_at.desc(), PredictionHistory.id.desc()
-                    ).limit(1)
-                    history = session.scalars(statement).first()
+                    candidates = [
+                        candidate
+                        for candidate in histories_by_customer.get(entry["customerID"], [])
+                        if entry["request_id"] is None
+                        or candidate.request_id == entry["request_id"]
+                    ]
+                    history = candidates[0] if candidates else None
                     if history is None:
                         reference = (
                             f" request {entry['request_id']}"
@@ -788,6 +795,11 @@ class PredictionStore:
                             else " (latest prediction)"
                         )
                         missing.append(f"{entry['customerID']}{reference}")
+                    elif history.id in matched:
+                        raise ValueError(
+                            f"Duplicate outcome entries match the same prediction for "
+                            f"customer {entry['customerID']!r}."
+                        )
                     else:
                         matched[history.id] = (entry, history)
                 if missing:
@@ -796,11 +808,16 @@ class PredictionStore:
                     raise OutcomeLookupError(f"No stored prediction found for: {preview}{suffix}.")
 
                 request_ids = {history.request_id for _, history in matched.values()}
-                model_names = {
-                    request_id: request.model_name
-                    for request_id in request_ids
-                    if (request := session.get(PredictionRequest, request_id)) is not None
-                }
+                request_rows = (
+                    session.scalars(
+                        select(PredictionRequest).where(
+                            PredictionRequest.request_id.in_(list(request_ids))
+                        )
+                    ).all()
+                    if request_ids
+                    else []
+                )
+                model_names = {row.request_id: row.model_name for row in request_rows}
                 existing_rows = session.scalars(
                     select(PredictionOutcome).where(
                         PredictionOutcome.history_id.in_(list(matched.keys()))

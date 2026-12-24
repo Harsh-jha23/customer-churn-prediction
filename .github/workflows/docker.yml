@@ -27,3 +27,36 @@ jobs:
         run: >-
           docker run --rm churn-prediction:ci
           python -c "import churn_prediction.api, churn_prediction.dashboard, churn_prediction.logging_config, churn_prediction.monitoring, churn_prediction.storage; print('application imports ok')"
+      - name: Smoke test API runtime in the container
+        run: |
+          docker run --rm -d --name churn-api-smoke -p 127.0.0.1:18000:8000 churn-prediction:ci
+          trap 'docker rm -f churn-api-smoke || true' EXIT
+          for attempt in $(seq 1 30); do
+            status=$(curl -s -o /tmp/churn-health.json -w "%{http_code}" http://127.0.0.1:18000/health || true)
+            if [ "$status" = "503" ]; then
+              python - <<'PY'
+          import json
+          from pathlib import Path
+
+          body = json.loads(Path("/tmp/churn-health.json").read_text(encoding="utf-8"))
+          assert body["status"] == "unhealthy", body
+          assert body["model_loaded"] is False, body
+          assert body["model_error"] == "Model artifact not found.", body
+          assert "model_path" not in body, body
+          PY
+              ready_status=$(curl -s -o /tmp/churn-ready.json -w "%{http_code}" http://127.0.0.1:18000/ready || true)
+              test "$ready_status" = "503"
+              python - <<'PY'
+          import json
+          from pathlib import Path
+
+          body = json.loads(Path("/tmp/churn-ready.json").read_text(encoding="utf-8"))
+          assert body["status"] == "not_ready", body
+          assert body["model_loaded"] is False, body
+          PY
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs churn-api-smoke
+          exit 1

@@ -659,6 +659,35 @@ def test_summarize_model_performance_validates_inputs(
         summarize_model_performance(outcomes)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("invalid_flag", [2, -1, 1.0, "1"])
+def test_summarize_model_performance_rejects_non_boolean_integers(invalid_flag: object) -> None:
+    outcomes = pd.DataFrame(
+        {
+            "actual_churn": [invalid_flag],
+            "predicted_churn": [True],
+            "predicted_probability": [0.5],
+        }
+    )
+
+    with pytest.raises(ValueError, match="actual_churn must contain boolean"):
+        summarize_model_performance(outcomes)
+
+
+@pytest.mark.parametrize(
+    ("warning", "critical"),
+    [
+        (math.nan, 0.25),
+        (0.1, math.inf),
+        (-0.1, 0.25),
+        (0.25, 0.25),
+        (0.5, 0.25),
+    ],
+)
+def test_monitoring_service_rejects_invalid_thresholds(warning: float, critical: float) -> None:
+    with pytest.raises(ValueError, match="Drift thresholds"):
+        MonitoringService(warning_threshold=warning, critical_threshold=critical)
+
+
 # --- Monitoring service ---------------------------------------------------------------
 
 

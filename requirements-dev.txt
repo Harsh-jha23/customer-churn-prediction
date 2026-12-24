@@ -1,0 +1,12 @@
+# Contributor, notebook, testing, and linting dependencies.
+# Runtime images install only requirements.txt.
+-r requirements.txt
+
+# Notebooks and interactive exploration
+jupyterlab>=4.0
+ipykernel>=6.29
+
+# Testing and code quality
+pytest>=8.0
+httpx>=0.27
+ruff>=0.5

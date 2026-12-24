@@ -71,7 +71,8 @@ RISK_DESCRIPTIONS = {
     "Critical": "Critical churn risk",
 }
 TENURE_BIN_EDGES = (-1, 6, 12, 24, 48, 72)
-TENURE_BIN_LABELS = ("0–6", "7–12", "13–24", "25–48", "49–72")
+TENURE_BIN_LABELS = ("0-6", "7-12", "13-24", "25-48", "49-72")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 CHART_ACCENT = "#4F46E5"
 CHART_MUTED = "#64748B"
 CHART_GRID = "#E2E8F0"
@@ -767,7 +768,7 @@ def _render_overview(scored: pd.DataFrame) -> None:
     )
     st.download_button(
         "Download filtered portfolio",
-        data=filtered.to_csv(index=False).encode("utf-8"),
+        data=_frame_to_csv_bytes(filtered),
         file_name="churn_scored_portfolio.csv",
         mime="text/csv",
         icon=":material/download:",
@@ -1037,7 +1038,7 @@ def _render_single_tab(model: object) -> None:
 
 def _batch_template(scored: pd.DataFrame) -> bytes:
     columns = [ID_COLUMN, *FEATURE_COLUMNS]
-    return scored.head(2).loc[:, columns].to_csv(index=False).encode("utf-8")
+    return _frame_to_csv_bytes(scored.head(2).loc[:, columns])
 
 
 def _render_batch_tab(model: object, scored: pd.DataFrame) -> None:
@@ -1064,8 +1065,12 @@ def _render_batch_tab(model: object, scored: pd.DataFrame) -> None:
         return
 
     try:
-        customer_frame = pd.read_csv(uploaded)
-    except (pd.errors.ParserError, UnicodeDecodeError, OSError) as exc:
+        customer_frame = pd.read_csv(
+            uploaded,
+            dtype={ID_COLUMN: str},
+            nrows=5001,
+        )
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError, OSError) as exc:
         st.error(f"Could not read the uploaded CSV: {exc}")
         return
     if customer_frame.empty:
@@ -1170,7 +1175,7 @@ def _render_batch_tab(model: object, scored: pd.DataFrame) -> None:
     )
     st.download_button(
         "Download scored batch",
-        data=result.to_csv(index=False).encode("utf-8"),
+        data=_frame_to_csv_bytes(result),
         file_name="churn_batch_scored.csv",
         mime="text/csv",
         icon=":material/download:",
@@ -1262,6 +1267,40 @@ def _render_feature_importance(model_path: Path) -> None:
         )
 
 
+def _escape_csv_formula(value: object) -> object:
+    """Prefix spreadsheet formula-like strings to prevent CSV injection."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def _frame_to_csv_bytes(frame: pd.DataFrame) -> bytes:
+    """Serialize a DataFrame to CSV bytes with formula injection protection."""
+    safe = frame.copy()
+    for column in safe.columns:
+        if safe[column].dtype == object or pd.api.types.is_string_dtype(safe[column]):
+            safe[column] = safe[column].map(_escape_csv_formula)
+    return safe.to_csv(index=False).encode("utf-8")
+
+
+def _filter_history_by_customer(history: pd.DataFrame, search: str) -> pd.DataFrame:
+    """Filter history rows by a literal, case-insensitive customer ID search."""
+    query = search.strip()
+    if not query:
+        return history
+    mask = (
+        history["customerID"]
+        .astype(str)
+        .str.contains(
+            query,
+            case=False,
+            na=False,
+            regex=False,
+        )
+    )
+    return history[mask]
+
+
 def _history_date_filter(history: pd.DataFrame) -> tuple[pd.Timestamp, pd.Timestamp]:
     valid = history["timestamp"].dropna()
     minimum = valid.min()
@@ -1323,10 +1362,7 @@ def _render_history() -> None:
         filtered = filtered[filtered["risk_category"].isin(risk_filter)]
     if source_filter:
         filtered = filtered[filtered["source"].isin(source_filter)]
-    if search.strip():
-        filtered = filtered[
-            filtered["customerID"].astype(str).str.contains(search.strip(), case=False, na=False)
-        ]
+    filtered = _filter_history_by_customer(filtered, search)
 
     if filtered.empty:
         st.warning("No history rows match the selected filters.")
@@ -1426,7 +1462,7 @@ def _render_history() -> None:
         )
         st.download_button(
             "Download filtered history",
-            data=table.to_csv(index=False).encode("utf-8"),
+            data=_frame_to_csv_bytes(table),
             file_name="churn_prediction_history.csv",
             mime="text/csv",
             icon=":material/download:",

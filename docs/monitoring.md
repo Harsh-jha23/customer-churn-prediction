@@ -57,14 +57,17 @@ example, a successful prediction log line contains:
 ```
 
 The API accepts an optional valid UUID `X-Request-ID` header, generates one when
-missing or invalid, returns it on every response, and includes it in structured
-logs so access logs, prediction logs, persistence warnings, and outcome logs can
-be correlated. Main events include `api_started`, `api_stopped`, `model_loaded`,
+missing or invalid, returns it on every response (including `401` authentication
+failures and error-handler responses), and includes it in structured logs so
+access logs, prediction logs, persistence warnings, and outcome logs can be
+correlated. Main events include `api_started`, `api_stopped`, `model_loaded`,
 `model_load_failed`, `prediction_store_ready`, `prediction_store_unavailable`,
-`prediction_completed`, `prediction_failed`, `prediction_persistence_failed`,
-`request_validation_failed`, `http_request`, `outcomes_recorded`,
-`outcome_match_failed`, and `unhandled_api_error`. Exceptions include a
-structured `exception` object with `type`, `message`, and `traceback`.
+`api_authentication_disabled`, `authentication_failed`,
+`prediction_persistence_skipped`, `prediction_completed`, `prediction_failed`,
+`prediction_persistence_failed`, `request_validation_failed`, `http_request`,
+`outcomes_recorded`, `outcome_validation_failed`, `outcome_match_failed`, and
+`unhandled_api_error`. Exceptions include a structured `exception` object with
+`type`, `message`, and `traceback`.
 
 ## Prometheus metrics
 
@@ -99,7 +102,15 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["api:8000"]   # or localhost:8000 for native runs
+    # Include only when CHURN_API_KEY is set:
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/churn_api_key
 ```
+
+When `CHURN_API_KEY` is configured, `/metrics`, `/monitoring/summary`, and
+`/monitoring/outcomes` require `X-API-Key` or `Authorization: Bearer` just like
+the prediction routes; `/health` and `/ready` remain public.
 
 `GET /monitoring/summary` returns the same signals as JSON:
 
@@ -169,7 +180,9 @@ PSI = Σ (actual_i − expected_i) × ln(actual_i / expected_i)
 ```
 
 Status thresholds are fixed in `config.py` and may be overridden through
-`MonitoringService` constructor arguments:
+`MonitoringService` constructor arguments. Thresholds must be finite, with a
+non-negative warning threshold strictly below the critical threshold; invalid
+values raise `ValueError` at construction time:
 
 - `< 0.1` — `stable`
 - `>= 0.1` and `< 0.25` — `warning`
@@ -223,8 +236,11 @@ are written to `prediction_outcomes` (see
 [`docs/database.md`](database.md)); recording the same prediction again updates
 `actual_churn` and `observed_at` instead of duplicating the row. Invalid labels
 or payloads return `422`, unmatched customers/requests return `404`, and a
-missing database returns `503`. Matching and persistence are atomic for the
-request.
+missing database returns `503`. Duplicate `(customerID, request_id)` entries in
+one batch and multiple entries that resolve to the same prediction row are
+rejected with `422` before any rows are written. Matching and persistence are
+atomic for the request, and candidate histories/request metadata are loaded in
+grouped queries rather than one query per outcome.
 
 Performance metrics computed from labeled outcomes (`status: "ok"`):
 
@@ -242,8 +258,15 @@ With no labels, `model_performance.status` is `"insufficient_data"` and a
 
 - Native runs use `.env.example` values as a template; `.env` stays git-ignored.
 - Docker Compose passes `LOG_LEVEL`, `LOG_FORMAT`, `CHURN_REFERENCE_PROFILE_PATH`,
-  and `CHURN_MONITORING_WINDOW_SIZE` to the API service and bind-mounts
-  `./monitoring` read-only at `/app/monitoring` (see [`docs/docker.md`](docker.md)).
+  `CHURN_MONITORING_WINDOW_SIZE`, and `CHURN_API_KEY` to the API service and
+  bind-mounts `./monitoring` read-only at `/app/monitoring` (see
+  [`docs/docker.md`](docker.md)). Compose publishes ports on `127.0.0.1` by
+  default and uses `GET /ready` as the API readiness health check.
+- When set, `CHURN_API_KEY` protects scoring, monitoring, and metrics endpoints;
+  pass `-H "X-API-Key: $CHURN_API_KEY"` (or a Bearer token) in outcome and
+  metrics examples and configure Prometheus with matching credentials.
+- `GET /health` reports model liveness; `GET /ready` additionally pings the
+  prediction store and returns `503` when PostgreSQL is unreachable.
 - `python -m churn_prediction.monitoring` is the only monitoring CLI; no extra
   runtime dependencies are required.
 
@@ -264,6 +287,9 @@ With no labels, `model_performance.status` is `"insufficient_data"` and a
 - Monitoring does not ship alert rules, dashboards, or log shipping
   configuration; connect Prometheus/Alertmanager and your log aggregator to
   `/metrics` and stdout/stderr logs.
+- Authentication is an optional single shared `CHURN_API_KEY` without user
+  roles, token expiry, or rate limiting. Without a configured key, scoring and
+  monitoring endpoints are unauthenticated and startup logs a warning.
 
 ## Tests
 
@@ -274,9 +300,11 @@ $env:PYTHONPATH = "src"
 ```
 
 Unit tests cover metrics registry behavior and Prometheus escaping, drift
-profile creation/loading and PSI thresholds, outcome performance metrics,
-environment resolvers, the reference-profile CLI, and service fallbacks.
-Integration tests cover `/metrics`, `/monitoring/summary`, `/monitoring/outcomes`
-success/404/422/503 flows, upserts, request IDs, structured logs, and persisted
-SQLite outcomes; PostgreSQL tests also verify the `prediction_outcomes` table
-and cascade deletion when `CHURN_TEST_POSTGRES_URL` is configured.
+profile creation/loading and PSI thresholds, threshold validation, outcome
+performance metrics (including strict boolean validation), environment
+resolvers, the reference-profile CLI, and service fallbacks. Integration tests
+cover `/metrics`, `/monitoring/summary`, `/monitoring/outcomes` success, 401,
+404, 422, and 503 flows, duplicate outcome rejection, upserts, request IDs,
+API-key auth, structured logs, and persisted SQLite outcomes; PostgreSQL tests
+also verify the `prediction_outcomes` table and cascade deletion when
+`CHURN_TEST_POSTGRES_URL` is configured.

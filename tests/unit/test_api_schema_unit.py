@@ -15,6 +15,9 @@ from churn_prediction.api import (
     OutcomeRequest,
     _describe_model,
     _error_payload,
+    _path_requires_api_key,
+    _resolve_api_key,
+    _safe_model_error,
     _to_prediction_response,
 )
 from churn_prediction.features import build_model_pipeline
@@ -170,3 +173,94 @@ def test_outcome_request_rejects_empty_extras_and_bad_values() -> None:
                 "request_id": "not-a-uuid",
             }
         )
+
+
+def test_outcome_request_rejects_duplicate_customer_request_pairs() -> None:
+    request_id = "11111111-1111-4111-8111-111111111111"
+    with pytest.raises(ValidationError, match="Duplicate outcomes"):
+        OutcomeRequest.model_validate(
+            {
+                "outcomes": [
+                    {"customerID": "  A-001 ", "actual_churn": True},
+                    {"customerID": "A-001", "actual_churn": False},
+                ]
+            }
+        )
+    with pytest.raises(ValidationError, match="Duplicate outcomes"):
+        OutcomeRequest.model_validate(
+            {
+                "outcomes": [
+                    {
+                        "customerID": "A-001",
+                        "actual_churn": True,
+                        "request_id": request_id,
+                    },
+                    {
+                        "customerID": "A-001",
+                        "actual_churn": False,
+                        "request_id": request_id,
+                    },
+                ]
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("api_key", "expected"),
+    [(None, None), ("", None), ("   ", None), ("  secret  ", "secret")],
+)
+def test_resolve_api_key_normalizes_explicit_values(
+    api_key: str | None, expected: str | None
+) -> None:
+    assert _resolve_api_key(api_key) == expected
+
+
+def test_resolve_api_key_reads_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHURN_API_KEY", "  env-secret  ")
+    assert _resolve_api_key() == "env-secret"
+    monkeypatch.setenv("CHURN_API_KEY", "   ")
+    assert _resolve_api_key() is None
+    monkeypatch.delenv("CHURN_API_KEY", raising=False)
+    assert _resolve_api_key() is None
+
+
+@pytest.mark.parametrize(
+    ("path", "protected"),
+    [
+        ("/predict", True),
+        ("/predict/", True),
+        ("/predict/batch", True),
+        ("/monitoring", True),
+        ("/monitoring/summary", True),
+        ("/monitoring/outcomes/", True),
+        ("/metrics", True),
+        ("/metrics/", True),
+        ("/predict-other", False),
+        ("/health", False),
+        ("/ready", False),
+        ("/docs", False),
+        ("/openapi.json", False),
+    ],
+)
+def test_path_requires_api_key_protects_scoring_and_monitoring_only(
+    path: str, protected: bool
+) -> None:
+    assert _path_requires_api_key(path) is protected
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (FileNotFoundError("C:/secret/model.joblib"), "Model artifact not found."),
+        (
+            TypeError("no predict_proba"),
+            "Model artifact is invalid or does not implement predict_proba().",
+        ),
+        (ValueError("bad classes [1]"), "Model artifact has invalid classes; expected [0, 1]."),
+        (RuntimeError("internal path C:/secret"), "Model artifact could not be loaded."),
+    ],
+)
+def test_safe_model_error_hides_artifact_paths_and_internal_details(
+    error: Exception, expected: str
+) -> None:
+    assert _safe_model_error(error) == expected

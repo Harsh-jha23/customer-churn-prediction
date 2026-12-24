@@ -12,6 +12,31 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - GitHub: <https://github.com/Harsh-jha23/customer-churn-prediction>
 - Default branch: `main`
 
+## Architecture
+
+```text
+IBM Telco CSV ──► data.py ──► features.py (leakage-safe Pipeline) ──► train.py
+                                                                         │
+                       models/churn_model.joblib (git-ignored) ◄─────────┘
+                                   │
+             ┌─────────────────────┼──────────────────────┐
+             ▼                     ▼                      ▼
+        predict.py            dashboard.py          FastAPI api.py
+             │                     │                      │
+             └──────────────► storage.py ◄────────────────┘
+                                   │
+                        PostgreSQL (SQLAlchemy + psycopg 3)
+          prediction_requests / prediction_history / prediction_outcomes
+                                   ▲
+                    monitoring.py + logging_config.py
+       GET /metrics, GET /monitoring/summary, POST /monitoring/outcomes
+```
+
+- **Data and modeling:** `data.py` validates and cleans the IBM Telco dataset, `features.py` builds the leakage-safe preprocessing pipeline, and `train.py` tunes/selects the XGBoost pipeline with 5-fold cross-validation. `evaluate.py`, `explain.py`, and `tracking.py` cover metrics, SHAP explanations, and MLflow tracking/registry.
+- **Inference:** `predict.py` validates model artifacts and computes churn probabilities with the fixed `0.5` threshold. `api.py` exposes single/batch scoring, liveness/readiness, optional API-key auth, monitoring, metrics, and outcome feedback; `dashboard.py` provides the Streamlit analytics and scoring UI.
+- **Persistence and monitoring:** `storage.py` owns the PostgreSQL schema and best-effort persistence. `logging_config.py` provides structured JSON/text logs with request IDs, and `monitoring.py` provides Prometheus metrics, PSI drift checks, and outcome-based model performance.
+- **Deployment:** `Dockerfile` builds the shared FastAPI/Streamlit runtime image and `compose.yaml` orchestrates PostgreSQL, the API, and the dashboard with health checks, read-only data/model mounts, loopback port bindings, and optional `CHURN_API_KEY`. CI runs linting, tests, live-server/PostgreSQL integration tests, and Docker runtime smoke checks on every push.
+
 ## Roadmap
 
 - [x] **Phase 1 — Project scaffold:** repository layout, dependencies, configuration, documentation, smoke tests, and Git setup.
@@ -25,8 +50,9 @@ A clean, reproducible machine learning project for predicting customer churn usi
 - [x] **Streamlit dashboard:** Overview analytics, single/batch churn scoring, risk bands, local and global SHAP drivers, and a persisted prediction-history audit trail in `src/churn_prediction/dashboard.py`.
 - [x] **PostgreSQL persistence:** prediction requests, customer features, churn probabilities, risk bands, UTC timestamps, and prediction history stored through SQLAlchemy + psycopg 3 in `src/churn_prediction/storage.py`, shared by the API and dashboard.
 - [x] **Docker Compose stack:** shared Python runtime image, health-checked PostgreSQL, FastAPI API, and Streamlit dashboard services with `.dockerignore`, `.env.example`, and setup/troubleshooting docs in `docs/docker.md`.
-- [x] **Testing and CI:** pytest-native unit and integration suites (including live Uvicorn/Streamlit and PostgreSQL persistence tests) plus GitHub Actions workflows for lint, tests, and Docker image validation.
-- [x] **Production monitoring:** structured JSON/text logging with request IDs, Prometheus metrics at `/metrics`, JSON summary at `/monitoring/summary`, PSI data drift against a reference profile, outcome feedback at `/monitoring/outcomes`, and outcome-based model performance metrics.
+- [x] **Testing and CI:** pytest-native unit and integration suites (including live Uvicorn/Streamlit and PostgreSQL persistence tests) plus GitHub Actions workflows for lint, tests, runtime smoke checks, and Docker image validation.
+- [x] **Production hardening:** optional API-key authentication, liveness/readiness separation, sanitized health errors, database pool/timeout settings, duplicate outcome rejection, dashboard CSV formula-injection protection, literal history search, and runtime-validated CI/Docker checks.
+- [x] **Production monitoring:** structured JSON/text logging with request IDs, Prometheus metrics at `/metrics`, JSON summary at `/monitoring/summary`, PSI data drift against a reference profile, outcome feedback at `/monitoring/outcomes`, outcome-based model performance metrics, optional API-key protection, and `/ready` persistence-aware readiness checks.
 - [ ] **Phase 6 — Evaluation:** threshold selection, probability calibration, error analysis, and business-aligned retention economics.
 - [ ] **Phase 7 — Prediction and handoff:** model card, calibrated/production inference guidance, and reproducible run instructions.
 
@@ -260,13 +286,15 @@ $env:PYTHONPATH = "src"
 PYTHONPATH=src .venv/bin/python -m uvicorn churn_prediction.api:app --host 127.0.0.1 --port 8000
 ```
 
-- `GET /health` reports `200` when the model is loaded and `503` with `status: "unhealthy"` when loading failed, while keeping the service running for diagnostics.
+- `GET /health` is a public liveness check: `200` when the model is loaded and `503` with `status: "unhealthy"` when loading failed, without exposing filesystem paths or raw exception details. `prediction_store_available` reports database state separately.
+- `GET /ready` is a public readiness check requiring both a loaded model and a working prediction-store ping (`SELECT 1`); it returns `200` with `status: "ready"` or `503` with `status: "not_ready"`.
 - `POST /predict` scores one customer and echoes an optional `customerID`.
 - `POST /predict/batch` scores 1–1,000 customers in request order with the same per-record validation.
 - Validation errors return structured `422` payloads with field-level issues; missing models return `503`; prediction failures and unexpected errors return structured `500` payloads without leaking stack traces.
-- Successful predictions are persisted to PostgreSQL through `DATABASE_URL` (one `prediction_requests` row plus one `prediction_history` row per customer). If the database is unavailable, scoring still succeeds and persistence failures are logged.
-- `GET /metrics` exposes Prometheus counters/histograms and drift/performance gauges; `GET /monitoring/summary` returns a JSON snapshot; `POST /monitoring/outcomes` records observed churn labels for performance monitoring.
-- Requests accept an optional UUID `X-Request-ID` header, return the resolved ID, and emit structured JSON logs (`LOG_FORMAT=json|text`, `LOG_LEVEL`) with stable `event` fields.
+- Optional authentication: when `CHURN_API_KEY` is non-empty, `/predict*`, `/monitoring/*`, and `/metrics` require `X-API-Key` or `Authorization: Bearer`; `/health`, `/ready`, and docs stay public. Missing or invalid credentials return structured `401` responses with `WWW-Authenticate: ApiKey`.
+- Successful predictions are persisted to PostgreSQL through `DATABASE_URL` (one `prediction_requests` row plus one `prediction_history` row per customer, recording the pipeline label such as `Pipeline(XGBClassifier)` as `model_name` rather than a path). If the database is unavailable, scoring still succeeds, `/ready` returns `503`, and persistence failures are logged.
+- `GET /metrics` exposes Prometheus counters/histograms and drift/performance gauges; `GET /monitoring/summary` returns a JSON snapshot; `POST /monitoring/outcomes` records observed churn labels for performance monitoring and rejects duplicate entries.
+- Every response, including errors and authentication failures, carries an `X-Request-ID`; requests accept an optional UUID header, and the API emits structured JSON logs (`LOG_FORMAT=json|text`, `LOG_LEVEL`) with stable `event` fields.
 
 Open interactive docs at `http://127.0.0.1:8000/docs`. Probabilities come from the uncalibrated XGBoost pipeline and use a fixed `0.5` threshold until calibration and threshold selection are completed.
 
@@ -326,10 +354,11 @@ docker compose ps
 ```
 
 - FastAPI docs: <http://localhost:8000/docs>
+- API liveness and readiness: <http://localhost:8000/health>, <http://localhost:8000/ready>
 - Streamlit dashboard: <http://localhost:8501>
-- PostgreSQL: `localhost:5432`, persisted in the `churn_postgres_data` volume
+- PostgreSQL: `localhost:5432`, persisted in the `churn_postgres_data` volume; published on `127.0.0.1` by default via `*_BIND_ADDRESS` variables
 
-Copy `.env.example` to `.env` to override ports, database credentials, log format/level, monitoring window, or reference profile path; `.env` is git-ignored. Datasets and models are bind-mounted read-only rather than baked into the image, generated monitoring baselines are excluded from both Git and the image, and `.dockerignore` excludes secrets, data, models, virtual environments, and MLflow stores. Run `docker compose down` to stop the stack or `docker compose down -v` to also reset PostgreSQL data.
+Copy `.env.example` to `.env` to override ports, bind addresses, database credentials, optional `CHURN_API_KEY`, log format/level, monitoring window, or reference profile path; `.env` is git-ignored. The API container health check uses `/ready` (model plus PostgreSQL), while the image's default `HEALTHCHECK` uses liveness-only `/health`. Published ports bind to loopback by default; set `CHURN_API_KEY` to protect scoring and monitoring routes with `X-API-Key` or Bearer auth, and use TLS plus a gateway/reverse proxy when exposing the stack beyond localhost. Datasets and models are bind-mounted read-only rather than baked into the image, generated monitoring baselines are excluded from both Git and the image, and `.dockerignore` excludes secrets, data, models, virtual environments, and MLflow stores. Run `docker compose down` to stop the stack or `docker compose down -v` to also reset PostgreSQL data. See [`docs/docker.md`](docs/docker.md) for full deployment and troubleshooting instructions.
 
 ## Project structure
 
@@ -370,7 +399,7 @@ customer-churn-prediction/
 ├── src/
 │   └── churn_prediction/
 │       ├── __init__.py
-│       ├── config.py                     # Project paths, dataset, storage, logging, and monitoring constants
+│       ├── config.py                     # Project paths, dataset, storage, logging, monitoring, and optional API-key constants
 │       ├── logging_config.py             # JSON/text structured logging, env resolvers, and event helper
 │       ├── monitoring.py                 # Prometheus metrics, PSI drift, performance summaries, and monitoring service
 │       ├── data.py                       # Loading, validation, and typed cleaning
@@ -382,7 +411,7 @@ customer-churn-prediction/
 │       ├── tracking.py                   # MLflow runs, metrics/params/artifacts, registry versions and alias
 │       ├── predict.py                    # Model loading, batch scoring, and inference validation
 │       ├── storage.py                    # SQLAlchemy + psycopg prediction requests/history/outcomes repository
-│       ├── api.py                        # FastAPI prediction, health, monitoring, metrics, and outcomes endpoints
+│       ├── api.py                        # FastAPI prediction, health/readiness, optional API-key auth, monitoring, metrics, and outcomes endpoints
 │       └── dashboard.py                  # Streamlit Churn Intelligence dashboard and PostgreSQL history UI
 ├── models/                               # Trained model artifacts (not committed)
 ├── tests/
@@ -390,13 +419,15 @@ customer-churn-prediction/
 │   ├── conftest.py                       # Shared pytest fixtures: fitted model, reference profile, and SQLite store
 │   ├── helpers.py                        # Shared synthetic customer fixtures for inference tests
 │   ├── integration/
-│   │   ├── test_api_integration.py       # FastAPI scoring, persistence, and unavailable-database flows
-│   │   ├── test_monitoring_integration.py # Monitoring endpoints, outcome feedback, metrics, and structured logs
+│   │   ├── test_api_integration.py       # FastAPI scoring, persistence, readiness, and unavailable-database flows
+│   │   ├── test_api_security_integration.py # API-key auth, readiness, public docs, and request-ID error handling
+│   │   ├── test_monitoring_integration.py # Monitoring endpoints, outcome feedback, duplicates, metrics, and structured logs
 │   │   ├── test_postgres_integration.py  # Optional live PostgreSQL persistence/outcome tests (CHURN_TEST_POSTGRES_URL)
 │   │   ├── test_scoring_storage_integration.py  # Dashboard scoring, risk bands, and storage round trips
 │   │   └── test_server_integration.py    # Live Uvicorn and Streamlit server health/startup/monitoring tests
 │   ├── unit/
-│   │   ├── test_api_schema_unit.py       # Pydantic schemas and API helper tests
+│   │   ├── test_api_schema_unit.py       # Pydantic schemas, auth helpers, sanitized errors, and duplicate outcome validation
+│   │   ├── test_dashboard_unit.py        # CSV formula escaping and literal history-filter helpers
 │   │   ├── test_logging_unit.py          # JSON/text formatters, handlers, and environment resolver tests
 │   │   ├── test_monitoring_unit.py       # Metrics registry, drift/PSI, performance, CLI, and service tests
 │   │   ├── test_prediction_unit.py       # Inference, feature, training, evaluation, and cleaning tests
@@ -415,7 +446,8 @@ customer-churn-prediction/
 │   └── test_project_structure.py         # Project layout, Docker, docs, and workflow smoke tests
 ├── .gitignore
 ├── pyproject.toml                        # pytest and Ruff configuration
-├── requirements.txt
+├── requirements.txt                      # Runtime dependencies installed into the Docker image
+├── requirements-dev.txt                  # Runtime dependencies plus notebook, test, and lint tooling for local development/CI
 └── README.md
 ```
 
@@ -453,10 +485,14 @@ source .venv/bin/activate
 
 ### 2. Install dependencies
 
+For development and tests (installs runtime plus notebook, pytest, httpx, and Ruff tooling):
+
 ```bash
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
+
+Use `pip install -r requirements.txt` for runtime-only environments; the Docker image installs only runtime dependencies and does not need Jupyter or pytest.
 
 ### 3. Download the dataset
 
@@ -503,11 +539,12 @@ pytest
 Focused suites and markers:
 
 ```bash
-pytest tests/unit -q                  # new pytest unit tests
+pytest tests/unit -q                  # fast pytest unit tests
 pytest tests/unit/test_monitoring_unit.py tests/unit/test_logging_unit.py \
     tests/integration/test_monitoring_integration.py -ra  # monitoring + logging
+pytest tests/unit/test_dashboard_unit.py tests/integration/test_api_security_integration.py -q  # CSV safety, literal search, auth, readiness
 pytest -m "not integration" -q        # existing regression suite + unit tests
-pytest -m "integration" -ra           # API/dashboard/server/PostgreSQL integration tests
+pytest -m "integration" -ra           # API/auth/dashboard/server/PostgreSQL integration tests
 pytest -m "integration and postgres" -ra  # requires CHURN_TEST_POSTGRES_URL
 ```
 
@@ -528,10 +565,20 @@ python -m unittest discover -s tests -v
 
 GitHub Actions runs on every push, pull request, and manual dispatch:
 
-- **`.github/workflows/tests.yml`** — Ruff lint/format, the unit and regression suite on Python 3.12, and integration tests with a live PostgreSQL 16 service plus live Uvicorn/Streamlit server checks.
-- **`.github/workflows/docker.yml`** — validates `compose.yaml`, builds the shared runtime image, and verifies application imports inside the container.
+- **`.github/workflows/tests.yml`** — Ruff lint/format, the unit and regression suite on Python 3.12 using `requirements-dev.txt`, and integration tests with a live PostgreSQL 16 service plus live Uvicorn/Streamlit server checks.
+- **`.github/workflows/docker.yml`** — validates `compose.yaml`, builds the runtime-only shared image, verifies application imports inside the container, and starts the API container to smoke-test `/health` and `/ready` runtime behavior (expected `503` unhealthy/not-ready without a baked model).
 
 See [`docs/testing.md`](docs/testing.md) for the test layout, markers, PostgreSQL integration setup, and workflow details.
+
+## Security and operational notes
+
+- **API access:** set `CHURN_API_KEY` to require `X-API-Key` or `Authorization: Bearer` on scoring, monitoring, outcomes, and metrics routes. Health, readiness, and docs remain public. This is a single shared secret without user roles, expiry, or built-in rate limiting; use TLS and a gateway/reverse proxy for untrusted networks.
+- **Model trust boundary:** joblib deserialization can execute arbitrary Python code. Only load artifacts produced by the trusted training pipeline and restrict write access to `CHURN_MODEL_PATH`/`models/`. The container mount is read-only.
+- **Health exposure:** `/health` omits `model_path` and returns sanitized `model_error` values; internal paths and exception details remain only in server logs.
+- **Database defaults:** Compose uses development-only PostgreSQL credentials and publishes all ports on `127.0.0.1` by default. Change credentials and bind addresses only behind a secure proxy; use TLS parameters and a least-privilege role for production PostgreSQL.
+- **Dashboard exports:** CSV exports and templates prefix formula-like string cells with an apostrophe to prevent spreadsheet CSV injection; numeric negatives are preserved. History customer search is literal rather than regex-based.
+- **Model caveat:** probabilities are uncalibrated and the binary label uses a fixed `0.5` threshold. Risk bands are presentation-only; use the service for retention prioritization, not automated adverse decisions.
+- **Graceful degradation:** prediction persistence is best-effort, so scoring can succeed while PostgreSQL is down; monitor `/ready` and persistence failure logs when database availability matters.
 
 ## Suggested workflow
 

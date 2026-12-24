@@ -34,6 +34,7 @@ class TestProjectStructure(unittest.TestCase):
         relative_files = [
             "README.md",
             "requirements.txt",
+            "requirements-dev.txt",
             ".gitignore",
             "docs/data_dictionary.md",
             "docs/eda_report.md",
@@ -70,6 +71,7 @@ class TestProjectStructure(unittest.TestCase):
         self.assertEqual(config.MLFLOW_BEST_MODEL_ALIAS, "champion")
         self.assertEqual(config.DEFAULT_MODEL_PATH, PROJECT_ROOT / "models" / "churn_model.joblib")
         self.assertEqual(config.MODEL_PATH_ENV_VAR, "CHURN_MODEL_PATH")
+        self.assertEqual(config.API_KEY_ENV_VAR, "CHURN_API_KEY")
         self.assertEqual(config.DEFAULT_DECISION_THRESHOLD, 0.5)
         self.assertEqual(config.DATABASE_URL_ENV_VAR, "DATABASE_URL")
         self.assertTrue(config.DEFAULT_DATABASE_URL.startswith("postgresql+psycopg://"))
@@ -120,10 +122,16 @@ class TestProjectStructure(unittest.TestCase):
         self.assertIn("uvicorn", dockerfile)
         self.assertIn("churn_prediction.api:app", dockerfile)
         self.assertIn("USER app", dockerfile)
+        self.assertIn("HEALTHCHECK", dockerfile)
+        self.assertIn("/health", dockerfile)
+        requirements = (PROJECT_ROOT / "requirements.txt").read_text(encoding="utf-8")
+        self.assertNotIn("pytest", requirements)
+        self.assertNotIn("jupyterlab", requirements)
 
         for service in ("postgres:", "api:", "dashboard:"):
             self.assertIn(service, compose)
         self.assertIn("healthcheck:", compose)
+        self.assertIn("/ready", compose)
         self.assertIn("depends_on:", compose)
         self.assertIn("condition: service_healthy", compose)
         self.assertIn("postgresql+psycopg://", compose)
@@ -134,6 +142,8 @@ class TestProjectStructure(unittest.TestCase):
         self.assertIn("LOG_FORMAT", compose)
         self.assertIn("CHURN_REFERENCE_PROFILE_PATH", compose)
         self.assertIn("CHURN_MONITORING_WINDOW_SIZE", compose)
+        self.assertIn("CHURN_API_KEY", compose)
+        self.assertIn("127.0.0.1", compose)
         self.assertIn("churn_postgres_data", compose)
         self.assertIn("_stcore/health", compose)
         env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
@@ -142,6 +152,8 @@ class TestProjectStructure(unittest.TestCase):
             "LOG_FORMAT=json",
             "CHURN_REFERENCE_PROFILE_PATH=monitoring/reference_profile.json",
             "CHURN_MONITORING_WINDOW_SIZE=500",
+            "CHURN_API_KEY=",
+            "POSTGRES_BIND_ADDRESS=127.0.0.1",
         ):
             self.assertIn(variable, env_example)
 
@@ -178,10 +190,12 @@ class TestProjectStructure(unittest.TestCase):
         self.assertIn("services:", tests_workflow)
         self.assertIn("postgres:16-alpine", tests_workflow)
         self.assertIn("CHURN_TEST_POSTGRES_URL", tests_workflow)
+        self.assertIn("requirements-dev.txt", tests_workflow)
         self.assertIn("docker compose config --quiet", docker_workflow)
         self.assertIn("docker build", docker_workflow)
         self.assertIn("churn_prediction.monitoring", docker_workflow)
         self.assertIn("churn_prediction.logging_config", docker_workflow)
+        self.assertIn("/health", docker_workflow)
 
         for marker in ("unit:", "integration:", "postgres:"):
             self.assertIn(marker, pyproject)

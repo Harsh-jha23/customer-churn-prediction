@@ -85,7 +85,7 @@ def test_api_health_scoring_and_history_round_trip(
     assert requests["endpoint"].tolist() == ["/predict", "/predict/batch"]
     assert requests["mode"].tolist() == ["single", "batch"]
     assert requests["record_count"].tolist() == [1, 2]
-    assert requests["model_name"].tolist() == [str(fitted_model_path)] * 2
+    assert requests["model_name"].tolist() == ["Pipeline(LogisticRegression)"] * 2
     assert requests["decision_threshold"].tolist() == [0.5, 0.5]
     single_payload = requests["request_payload"].iloc[0]
     assert isinstance(single_payload, list) and len(single_payload) == 1
@@ -132,11 +132,17 @@ def test_api_starts_and_scores_when_database_is_unavailable(
 
     with TestClient(app, raise_server_exceptions=False) as client:
         health = client.get("/health")
+        ready = client.get("/ready")
         response = client.post("/predict", json=make_customer_payload())
         store_error = client.app.state.prediction_store_error
         store_available = client.app.state.prediction_store is not None
 
     assert health.status_code == 200
+    assert health.json()["status"] == "healthy"
+    assert health.json()["prediction_store_available"] is False
+    assert ready.status_code == 503
+    assert ready.json()["status"] == "not_ready"
+    assert ready.json()["prediction_store_available"] is False
     assert response.status_code == 200
     assert store_available is False
     assert store_error is not None

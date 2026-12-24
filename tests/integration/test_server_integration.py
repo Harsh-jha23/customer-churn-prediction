@@ -138,7 +138,7 @@ def test_uvicorn_server_serves_health_prediction_and_persistence(
     assert history["churn_probability"].iloc[0] == pytest.approx(body["churn_probability"])
     assert requests["endpoint"].tolist() == ["/predict"]
     assert requests["mode"].tolist() == ["single"]
-    assert requests["model_name"].tolist() == [str(fitted_model_path)]
+    assert requests["model_name"].tolist() == ["Pipeline(LogisticRegression)"]
 
 
 def test_streamlit_server_starts_and_reports_health(

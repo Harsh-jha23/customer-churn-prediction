@@ -39,7 +39,7 @@ The dashboard is also built into the shared runtime image and orchestrated with 
 | **Overview** | Portfolio KPIs (customers in view, actual churn rate, high/critical share, monthly revenue at risk), contract/internet/risk/tenure filters, Altair charts for risk distribution, churn rate by contract, risk mix by contract, and risk by tenure, plus the highest-risk customer table and filtered CSV export. |
 | **Score customers** | Two tabs: a **Single customer** form that scores one profile with local SHAP drivers, and a **Batch upload** tab that downloads a 19-feature + optional `customerID` template, previews an uploaded CSV, scores up to 5,000 customers, and exports the scored results. |
 | **Feature importance** | Grouped global SHAP importance from a deterministic 300-row sample of the held-out test set, a sortable importance table, interpretation notes, and the saved SHAP beeswarm figure when available. |
-| **Prediction history** | PostgreSQL-backed audit trail with date, risk-band, source, and customer-ID filters; KPI cards; daily prediction volume chart; table and filtered CSV export; and a confirmation-gated clear action. |
+| **Prediction history** | PostgreSQL-backed audit trail with date, risk-band, source, and customer-ID filters; KPI cards; daily prediction volume chart; table and filtered CSV export; and a confirmation-gated clear action. Customer-ID search is literal and case-insensitive, so characters such as `+`, `.`, or `[` match as plain text. |
 
 ## Risk bands
 
@@ -66,7 +66,8 @@ Each request is also stored in `prediction_requests` with the endpoint/mode, mod
 
 - Timestamps are recorded in UTC.
 - Missing `customerID` values receive stable `row-N` identifiers based on row order.
-- Batch uploads store each customer row as a history record linked to one request.
+- Batch uploads read `customerID` as text, inspect at most 5,001 rows to enforce the 5,000-customer dashboard limit, and store each customer row as a history record linked to one request.
+- CSV template, portfolio, batch-result, and history exports escape spreadsheet formula prefixes by prefixing an apostrophe to string values beginning with `=`, `+`, `-`, `@`, tab, or carriage return; numeric negative values are not modified. This prevents CSV injection when files are opened in spreadsheet applications.
 - The dashboard caches one `PredictionStore` per session. If PostgreSQL is unavailable, scoring still renders with a warning instead of discarding the result, and the history page shows the connection error.
 - The history page can clear all stored history and request rows only after an explicit confirmation checkbox is checked.
 - Passwords are masked in the database caption shown in the maintenance panel.
@@ -78,11 +79,12 @@ The dashboard separates pure helpers from Streamlit rendering so the core logic 
 - `classify_risk(probability)` validates numeric probabilities in `[0, 1]` and returns the risk band.
 - `add_risk_columns(predictions)` adds `risk_category` to a prediction DataFrame.
 - `PredictionStore` in [`src/churn_prediction/storage.py`](../src/churn_prediction/storage.py) initializes the tables and saves/loads/clears prediction requests and history in PostgreSQL.
+- `_escape_csv_formula`, `_frame_to_csv_bytes`, and `_filter_history_by_customer` in `dashboard.py` are pure helpers covered by `tests/unit/test_dashboard_unit.py` for CSV formula escaping and literal history search.
 
-Run the dashboard and storage tests with:
+Run the dashboard, dashboard-unit, and storage tests with:
 
 ```bash
-pytest tests/test_dashboard.py tests/test_storage.py
+pytest tests/test_dashboard.py tests/unit/test_dashboard_unit.py tests/test_storage.py
 ```
 
 A local smoke check should start PostgreSQL (for example `docker compose up -d postgres`), start the dashboard against the real `models/churn_model.joblib` with `DATABASE_URL` set, verify the Overview page, score a single customer, upload and score a small batch, inspect feature importance and prediction history, and confirm new rows appear in `prediction_requests` and `prediction_history`.

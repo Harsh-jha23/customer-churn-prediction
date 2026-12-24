@@ -46,6 +46,9 @@ MLFLOW_BEST_MODEL_ALIAS = "champion"
 DEFAULT_MODEL_PATH = MODELS_DIR / "churn_model.joblib"
 MODEL_PATH_ENV_VAR = "CHURN_MODEL_PATH"
 DEFAULT_DECISION_THRESHOLD = 0.5
+# Optional API key. When set, scoring and monitoring endpoints require
+# X-API-Key (or Authorization: Bearer) while /health and /ready stay public.
+API_KEY_ENV_VAR = "CHURN_API_KEY"
 
 # Prediction history persistence (PostgreSQL via SQLAlchemy + psycopg 3)
 DATABASE_URL_ENV_VAR = "DATABASE_URL"

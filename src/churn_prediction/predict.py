@@ -21,6 +21,11 @@ class PredictionError(RuntimeError):
 def load_model(model_path: str | Path = DEFAULT_MODEL_PATH) -> object:
     """Load and validate a saved churn model artifact.
 
+    Joblib deserialization can execute arbitrary Python code. Only load
+    artifacts produced by your own training pipeline or another trusted source;
+    treat ``CHURN_MODEL_PATH`` and the mounted ``models/`` directory as a trust
+    boundary and restrict who can write to them.
+
     Args:
         model_path: Path to a joblib-serialized preprocessing + estimator
             pipeline. Defaults to ``models/churn_model.joblib``.

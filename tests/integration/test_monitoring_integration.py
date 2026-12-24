@@ -299,3 +299,46 @@ def test_api_monitoring_records_model_unavailable_errors(
         'churn_prediction_errors_total{endpoint="/predict",error_type="model_unavailable"} 1.0'
         in trace
     )
+
+
+def test_api_rejects_duplicate_outcome_entries(
+    fitted_model_path: Path,
+    sqlite_store: PredictionStore,
+) -> None:
+    app = create_app(model_path=fitted_model_path, prediction_store=sqlite_store)
+    customer_id = "DUP-001"
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        scored = client.post(
+            "/predict",
+            json=make_customer_payload(customerID=customer_id),
+        )
+        repeated = client.post(
+            "/monitoring/outcomes",
+            json={
+                "outcomes": [
+                    {"customerID": customer_id, "actual_churn": True},
+                    {"customerID": f"  {customer_id}  ", "actual_churn": False},
+                ]
+            },
+        )
+        colliding = client.post(
+            "/monitoring/outcomes",
+            json={
+                "outcomes": [
+                    {"customerID": customer_id, "actual_churn": True},
+                    {
+                        "customerID": customer_id,
+                        "actual_churn": False,
+                        "request_id": scored.headers["X-Request-ID"],
+                    },
+                ]
+            },
+        )
+
+    assert scored.status_code == 200
+    assert repeated.status_code == 422
+    assert repeated.json()["error"] == "validation_error"
+    assert colliding.status_code == 422
+    assert colliding.json()["error"] == "validation_error"
+    assert sqlite_store.load_outcomes().empty

@@ -24,9 +24,11 @@ PYTHONPATH=src .venv/bin/python -m churn_prediction.monitoring build-reference \
 
 Set `CHURN_REFERENCE_PROFILE_PATH` to use another path (relative paths resolve
 from the project root). If the profile is missing, the API still runs and
-`GET /monitoring/summary` reports `data_drift.status: "unavailable"`. Docker
-Compose bind-mounts `./monitoring` read-only at `/app/monitoring`, so generating
-the profile on the host makes it available to the API container on restart.
+`GET /monitoring/summary` reports `data_drift.status: "unavailable"`. When
+`CHURN_API_KEY` is configured, `/metrics` and `/monitoring/*` require that key
+via `X-API-Key` or Bearer authentication. Docker Compose bind-mounts
+`./monitoring` read-only at `/app/monitoring`, so generating the profile on the
+host makes it available to the API container on restart.
 
 See [`docs/monitoring.md`](../docs/monitoring.md) for the drift methodology,
 thresholds, metrics, outcome feedback, and Prometheus scrape example.

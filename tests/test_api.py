@@ -70,9 +70,10 @@ class TestChurnAPI(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["status"], "healthy")
         self.assertTrue(body["model_loaded"])
-        self.assertEqual(body["model_path"], str(self.model_path))
+        self.assertNotIn("model_path", body)
         self.assertEqual(body["model_type"], "Pipeline(LogisticRegression)")
         self.assertIsNone(body["model_error"])
+        self.assertIn("prediction_store_available", body)
         self.assertEqual(body["decision_threshold"], 0.5)
 
     def test_single_prediction_matches_pipeline_output(self) -> None:
@@ -230,9 +231,11 @@ class TestChurnAPI(unittest.TestCase):
             app = create_app()
             with TestClient(app, raise_server_exceptions=False) as client:
                 response = client.get("/health")
+                resolved_path = client.app.state.model_path
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["model_path"], str(self.model_path))
+        self.assertEqual(response.json()["model_type"], "Pipeline(LogisticRegression)")
+        self.assertEqual(resolved_path, self.model_path)
 
     def test_predictions_are_persisted_to_prediction_store(self) -> None:
         payload = make_customer_payload(customerID="A-001")
@@ -280,7 +283,7 @@ class TestChurnAPI(unittest.TestCase):
         self.assertEqual(requests["endpoint"].tolist(), ["/predict", "/predict/batch"])
         self.assertEqual(requests["mode"].tolist(), ["single", "batch"])
         self.assertEqual(requests["record_count"].tolist(), [1, 2])
-        self.assertEqual(requests["model_name"].tolist(), [str(self.model_path)] * 2)
+        self.assertEqual(requests["model_name"].tolist(), ["Pipeline(LogisticRegression)"] * 2)
         self.assertTrue((requests["decision_threshold"] == 0.5).all())
 
     def test_prediction_persistence_failure_does_not_fail_requests(self) -> None:

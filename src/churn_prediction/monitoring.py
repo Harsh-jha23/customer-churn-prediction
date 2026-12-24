@@ -614,10 +614,8 @@ def _to_bool_series(series: pd.Series, name: str) -> pd.Series:
         return series.astype(bool)
     converted: list[bool] = []
     for value in series.tolist():
-        if (
-            isinstance(value, (bool, np.bool_))
-            or isinstance(value, (int, np.integer))
-            and value in (0, 1)
+        if isinstance(value, (bool, np.bool_)) or (
+            isinstance(value, (int, np.integer)) and value in (0, 1)
         ):
             converted.append(bool(value))
         else:
@@ -731,10 +729,18 @@ class MonitoringService:
         self.registry = MetricsRegistry()
         self._store = store
         self._lock = threading.Lock()
-        self._warning_threshold = float(warning_threshold)
-        self._critical_threshold = float(critical_threshold)
-        if self._warning_threshold < 0 or self._warning_threshold >= self._critical_threshold:
-            raise ValueError("Drift warning threshold must be non-negative and below critical.")
+        warning = float(warning_threshold)
+        critical = float(critical_threshold)
+        if (
+            not (math.isfinite(warning) and math.isfinite(critical))
+            or warning < 0
+            or warning >= critical
+        ):
+            raise ValueError(
+                "Drift thresholds must be finite, with warning non-negative and below critical."
+            )
+        self._warning_threshold = warning
+        self._critical_threshold = critical
         try:
             self._window_size = resolve_monitoring_window_size(window_size)
         except ValueError as exc:

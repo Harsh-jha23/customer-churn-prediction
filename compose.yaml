@@ -15,7 +15,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-churn}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-churn}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - churn_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -41,8 +41,9 @@ services:
       LOG_FORMAT: "${LOG_FORMAT:-json}"
       CHURN_REFERENCE_PROFILE_PATH: /app/monitoring/reference_profile.json
       CHURN_MONITORING_WINDOW_SIZE: "${CHURN_MONITORING_WINDOW_SIZE:-500}"
+      CHURN_API_KEY: "${CHURN_API_KEY:-}"
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "${API_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
     volumes:
       - ./models:/app/models:ro
       - ./monitoring:/app/monitoring:ro
@@ -54,7 +55,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=5)"
       interval: 10s
       timeout: 5s
       retries: 5
@@ -78,7 +79,7 @@ services:
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       LOG_FORMAT: "${LOG_FORMAT:-json}"
     ports:
-      - "${DASHBOARD_PORT:-8501}:8501"
+      - "${DASHBOARD_BIND_ADDRESS:-127.0.0.1}:${DASHBOARD_PORT:-8501}:8501"
     volumes:
       - ./models:/app/models:ro
       - ./data:/app/data:ro

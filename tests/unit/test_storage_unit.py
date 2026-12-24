@@ -194,6 +194,9 @@ def test_create_database_engine_configures_supported_backends() -> None:
     try:
         assert postgres_engine.dialect.name == "postgresql"
         assert postgres_engine.dialect.driver == "psycopg"
+        assert postgres_engine.pool.size() == 5
+        assert postgres_engine.pool._max_overflow == 10
+        assert postgres_engine.pool._recycle == 1800
         assert sqlite_engine.dialect.name == "sqlite"
         assert sqlite_engine.pool._pre_ping is True
     finally:
@@ -378,6 +381,47 @@ def test_record_outcomes_matches_latest_or_requested_prediction_and_upserts(
         pd.Timestamp("2026-01-06T00:00:00Z"),
         pd.Timestamp("2026-01-07T00:00:00Z"),
     ]
+
+
+def test_record_outcomes_rejects_duplicate_entries_and_target_collisions(
+    sqlite_store: PredictionStore,
+) -> None:
+    context = _save_outcome_test_predictions(sqlite_store)
+    customer_id = str(context["customers"]["customerID"].iloc[0])
+    first = context["first"]
+    second = context["second"]
+    duplicate_batches = [
+        [
+            {"customerID": customer_id, "actual_churn": True},
+            {"customerID": customer_id, "actual_churn": False},
+        ],
+        [
+            {
+                "customerID": customer_id,
+                "actual_churn": True,
+                "request_id": first.request_id,
+            },
+            {
+                "customerID": customer_id,
+                "actual_churn": False,
+                "request_id": first.request_id,
+            },
+        ],
+        [
+            {
+                "customerID": customer_id,
+                "actual_churn": True,
+                "request_id": second.request_id,
+            },
+            {"customerID": customer_id, "actual_churn": False},
+        ],
+    ]
+
+    for outcomes in duplicate_batches:
+        with pytest.raises(ValueError, match="Duplicate outcome"):
+            sqlite_store.record_outcomes(outcomes)
+
+    assert sqlite_store.load_outcomes().empty
 
 
 def test_load_recent_features_returns_feature_frame_ordered_by_recency(
